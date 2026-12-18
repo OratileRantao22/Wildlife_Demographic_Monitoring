@@ -1,2100 +1,2015 @@
-
-# =========================================================
-# WILDLIFE POPULATION MANAGEMENT SYSTEM
-# SERVER
-# =========================================================
+# ============================================================
+# WILDLIFE POPULATION DEMOGRAPHIC DECISION-SUPPORT SYSTEM
+# SERVER SCRIPT
+# Save as: server.R
+# ============================================================
 
 library(shiny)
-library(shinydashboard)
-library(readxl)
+library(DT)
 library(dplyr)
 library(tidyr)
 library(ggplot2)
-library(DT)
+library(readxl)
 library(lubridate)
 library(stringr)
-
-
-# =========================================================
-# 1. HELPER FUNCTIONS
-# =========================================================
-
-clean_column_names <- function(x) {
-  
-  x <- tolower(x)
-  
-  x <- gsub("[^a-z0-9]+", "_", x)
-  
-  x <- gsub("^_|_$", "", x)
-  
-  x
-}
-
-
-get_column <- function(data, possible_names, default = NA) {
-  
-  existing <- names(data)
-  
-  possible_names <- clean_column_names(possible_names)
-  
-  selected <- intersect(possible_names, existing)
-  
-  if (length(selected) == 0) {
-    return(rep(default, nrow(data)))
-  }
-  
-  data[[selected[1]]]
-}
-
-
-safe_date <- function(x) {
-  
-  if (inherits(x, "Date")) {
-    return(x)
-  }
-  
-  if (inherits(x, "POSIXct") || inherits(x, "POSIXlt")) {
-    return(as.Date(x))
-  }
-  
-  if (is.numeric(x)) {
-    return(as.Date(x, origin = "1899-12-30"))
-  }
-  
-  x <- as.character(x)
-  
-  result <- suppressWarnings(
-    as.Date(
-      lubridate::parse_date_time(
-        x,
-        orders = c(
-          "ymd",
-          "dmy",
-          "mdy",
-          "Ymd",
-          "dmY",
-          "mdY"
-        )
-      )
-    )
-  )
-  
-  result
-}
-
-
-clean_text <- function(x) {
-  
-  x <- as.character(x)
-  
-  x <- trimws(x)
-  
-  x[x == ""] <- NA
-  
-  x
-}
-
-
-empty_table <- function(columns) {
-  
-  result <- as.data.frame(
-    setNames(
-      replicate(
-        length(columns),
-        character(0),
-        simplify = FALSE
-      ),
-      columns
-    )
-  )
-  
-  result
-}
-
-
-# =========================================================
-# 2. ANIMAL REGISTER PROCESSING
-# =========================================================
-
-process_animal_sheet <- function(data, sheet_name) {
-  
-  names(data) <- clean_column_names(names(data))
-  
-  animal_id <- get_column(
-    data,
-    c(
-      "id_name",
-      "animal_id",
-      "id",
-      "name",
-      "animal_number",
-      "tag_number"
-    )
-  )
-  
-  species <- get_column(
-    data,
-    c(
-      "species",
-      "animal_species"
-    ),
-    default = sheet_name
-  )
-  
-  sex <- get_column(
-    data,
-    c(
-      "sex",
-      "gender"
-    ),
-    default = "Unknown"
-  )
-  
-  dob <- safe_date(
-    get_column(
-      data,
-      c(
-        "date_of_birth",
-        "dob",
-        "birth_date"
-      )
-    )
-  )
-  
-  age <- suppressWarnings(
-    as.numeric(
-      get_column(
-        data,
-        c(
-          "age_years",
-          "age",
-          "age_in_years"
-        )
-      )
-    )
-  )
-  
-  age_class <- get_column(
-    data,
-    c(
-      "age_class",
-      "age_group"
-    ),
-    default = "Unknown"
-  )
-  
-  age_category <- get_column(
-    data,
-    c(
-      "age_category",
-      "category"
-    ),
-    default = "Unknown"
-  )
-  
-  notch <- get_column(
-    data,
-    c(
-      "notch",
-      "notch_status"
-    ),
-    default = "Not Recorded"
-  )
-  
-  management_area <- get_column(
-    data,
-    c(
-      "management_area",
-      "reserve",
-      "park",
-      "area"
-    ),
-    default = "Not Specified"
-  )
-  
-  population_status <- get_column(
-    data,
-    c(
-      "population_status",
-      "status"
-    ),
-    default = "Active"
-  )
-  
-  animals <- data.frame(
-    
-    Animal_ID = clean_text(animal_id),
-    
-    Species = clean_text(species),
-    
-    Sex = clean_text(sex),
-    
-    DOB = dob,
-    
-    Age = age,
-    
-    Age_Class = clean_text(age_class),
-    
-    Age_Category = clean_text(age_category),
-    
-    Notch = clean_text(notch),
-    
-    Management_Area = clean_text(management_area),
-    
-    Population_Status = clean_text(population_status),
-    
-    Source_Sheet = sheet_name,
-    
-    stringsAsFactors = FALSE
-  )
-  
-  # Remove rows without animal identification
-  
-  animals <- animals %>%
-    filter(
-      !is.na(Animal_ID),
-      !is.na(Species)
-    )
-  
-  # Standardise sex
-  
-  animals$Sex <- case_when(
-    
-    tolower(animals$Sex) %in%
-      c("m", "male") ~ "Male",
-    
-    tolower(animals$Sex) %in%
-      c("f", "female") ~ "Female",
-    
-    TRUE ~ "Unknown"
-  )
-  
-  # Calculate age when missing
-  
-  missing_age <- is.na(animals$Age) &
-    !is.na(animals$DOB)
-  
-  animals$Age[missing_age] <- as.numeric(
-    difftime(
-      Sys.Date(),
-      animals$DOB[missing_age],
-      units = "days"
-    )
-  ) / 365.25
-  
-  # Standardise age classes when not supplied
-  
-  missing_class <- is.na(animals$Age_Class) |
-    animals$Age_Class == "Unknown"
-  
-  animals$Age_Class[missing_class & !is.na(animals$Age)] <-
-    ifelse(
-      animals$Age[missing_class & !is.na(animals$Age)] < 1,
-      "Calf",
-      ifelse(
-        animals$Age[missing_class & !is.na(animals$Age)] < 4,
-        "Juvenile",
-        ifelse(
-          animals$Age[missing_class & !is.na(animals$Age)] < 7,
-          "Subadult",
-          "Adult"
-        )
-      )
-    )
-  
-  animals$Age_Class[
-    is.na(animals$Age_Class)
-  ] <- "Unknown"
-  
-  animals$Age_Category[
-    is.na(animals$Age_Category)
-  ] <- "Unknown"
-  
-  animals$Notch[
-    is.na(animals$Notch)
-  ] <- "Not Recorded"
-  
-  animals$Population_Status[
-    is.na(animals$Population_Status)
-  ] <- "Active"
-  
-  animals$Management_Area[
-    is.na(animals$Management_Area)
-  ] <- "Not Specified"
-  
-  animals
-}
-
-
-# =========================================================
-# 3. EVENT SHEET PROCESSING
-# =========================================================
-
-process_recruitment <- function(data) {
-  
-  if (is.null(data)) {
-    return(data.frame())
-  }
-  
-  names(data) <- clean_column_names(names(data))
-  
-  result <- data.frame(
-    
-    Event_ID = clean_text(
-      get_column(data, c("event_id"))
-    ),
-    
-    Animal_ID = clean_text(
-      get_column(data, c("animal_id", "id_name", "id"))
-    ),
-    
-    Species = clean_text(
-      get_column(data, c("species"))
-    ),
-    
-    Event_Date = safe_date(
-      get_column(data, c("event_date", "date"))
-    ),
-    
-    Recruitment_Type = clean_text(
-      get_column(data, c("recruitment_type", "type"))
-    ),
-    
-    Management_Area = clean_text(
-      get_column(data, c("management_area", "area"))
-    ),
-    
-    Mother_ID = clean_text(
-      get_column(data, c("mother_id", "dam_id"))
-    ),
-    
-    Sex = clean_text(
-      get_column(data, c("sex"))
-    ),
-    
-    Status = clean_text(
-      get_column(data, c("status", "confirmation_status"))
-    ),
-    
-    Notes = clean_text(
-      get_column(data, c("notes", "remarks"))
-    ),
-    
-    stringsAsFactors = FALSE
-  )
-  
-  result
-}
-
-
-process_mortality <- function(data) {
-  
-  if (is.null(data)) {
-    return(data.frame())
-  }
-  
-  names(data) <- clean_column_names(names(data))
-  
-  data.frame(
-    
-    Event_ID = clean_text(
-      get_column(data, c("event_id"))
-    ),
-    
-    Animal_ID = clean_text(
-      get_column(data, c("animal_id", "id_name", "id"))
-    ),
-    
-    Species = clean_text(
-      get_column(data, c("species"))
-    ),
-    
-    Date_of_Death = safe_date(
-      get_column(data, c("date_of_death", "date"))
-    ),
-    
-    Age_Class = clean_text(
-      get_column(data, c("age_class_at_death", "age_class"))
-    ),
-    
-    Sex = clean_text(
-      get_column(data, c("sex"))
-    ),
-    
-    Cause_of_Death = clean_text(
-      get_column(data, c("cause_of_death", "cause"))
-    ),
-    
-    Confirmation_Status = clean_text(
-      get_column(data, c("confirmation_status", "status"))
-    ),
-    
-    Management_Area = clean_text(
-      get_column(data, c("management_area", "area"))
-    ),
-    
-    Notes = clean_text(
-      get_column(data, c("notes", "remarks"))
-    ),
-    
-    stringsAsFactors = FALSE
-  )
-}
-
-
-process_immigration <- function(data) {
-  
-  if (is.null(data)) {
-    return(data.frame())
-  }
-  
-  names(data) <- clean_column_names(names(data))
-  
-  data.frame(
-    
-    Event_ID = clean_text(
-      get_column(data, c("event_id"))
-    ),
-    
-    Animal_ID = clean_text(
-      get_column(data, c("animal_id", "id_name", "id"))
-    ),
-    
-    Species = clean_text(
-      get_column(data, c("species"))
-    ),
-    
-    Arrival_Date = safe_date(
-      get_column(data, c("arrival_date", "date"))
-    ),
-    
-    Immigration_Type = clean_text(
-      get_column(data, c("immigration_type", "type"))
-    ),
-    
-    Origin_Area = clean_text(
-      get_column(data, c("origin_area", "origin"))
-    ),
-    
-    Destination_Area = clean_text(
-      get_column(data, c("destination_area", "destination"))
-    ),
-    
-    Sex = clean_text(
-      get_column(data, c("sex"))
-    ),
-    
-    Age_Class = clean_text(
-      get_column(data, c("age_class"))
-    ),
-    
-    Movement_Reason = clean_text(
-      get_column(data, c("movement_reason", "reason"))
-    ),
-    
-    Confirmation_Status = clean_text(
-      get_column(data, c("confirmation_status", "status"))
-    ),
-    
-    Notes = clean_text(
-      get_column(data, c("notes", "remarks"))
-    ),
-    
-    stringsAsFactors = FALSE
-  )
-}
-
-
-process_emigration <- function(data) {
-  
-  if (is.null(data)) {
-    return(data.frame())
-  }
-  
-  names(data) <- clean_column_names(names(data))
-  
-  data.frame(
-    
-    Event_ID = clean_text(
-      get_column(data, c("event_id"))
-    ),
-    
-    Animal_ID = clean_text(
-      get_column(data, c("animal_id", "id_name", "id"))
-    ),
-    
-    Species = clean_text(
-      get_column(data, c("species"))
-    ),
-    
-    Departure_Date = safe_date(
-      get_column(data, c("departure_date", "date"))
-    ),
-    
-    Emigration_Type = clean_text(
-      get_column(data, c("emigration_type", "type"))
-    ),
-    
-    Origin_Area = clean_text(
-      get_column(data, c("origin_area", "origin"))
-    ),
-    
-    Destination_Area = clean_text(
-      get_column(data, c("destination_area", "destination"))
-    ),
-    
-    Sex = clean_text(
-      get_column(data, c("sex"))
-    ),
-    
-    Age_Class = clean_text(
-      get_column(data, c("age_class"))
-    ),
-    
-    Movement_Reason = clean_text(
-      get_column(data, c("movement_reason", "reason"))
-    ),
-    
-    Confirmation_Status = clean_text(
-      get_column(data, c("confirmation_status", "status"))
-    ),
-    
-    Notes = clean_text(
-      get_column(data, c("notes", "remarks"))
-    ),
-    
-    stringsAsFactors = FALSE
-  )
-}
-
-
-process_census <- function(data) {
-  
-  if (is.null(data)) {
-    return(data.frame())
-  }
-  
-  names(data) <- clean_column_names(names(data))
-  
-  data.frame(
-    
-    Census_ID = clean_text(
-      get_column(data, c("census_id"))
-    ),
-    
-    Species = clean_text(
-      get_column(data, c("species"))
-    ),
-    
-    Census_Date = safe_date(
-      get_column(data, c("census_date", "date"))
-    ),
-    
-    Management_Area = clean_text(
-      get_column(data, c("management_area", "area"))
-    ),
-    
-    Population_Count = suppressWarnings(
-      as.numeric(
-        get_column(data, c("population_count", "count"))
-      )
-    ),
-    
-    Survey_Method = clean_text(
-      get_column(data, c("survey_method", "method"))
-    ),
-    
-    Data_Status = clean_text(
-      get_column(data, c("data_status", "status"))
-    ),
-    
-    Notes = clean_text(
-      get_column(data, c("notes", "remarks"))
-    ),
-    
-    stringsAsFactors = FALSE
-  )
-}
-
-
-# =========================================================
-# 4. COMPLETE WORKBOOK PROCESSING
-# =========================================================
-
-process_workbook <- function(file) {
-  
-  sheets <- readxl::excel_sheets(file)
-  
-  sheet_names <- tolower(trimws(sheets))
-  
-  event_sheet_names <- c(
-    "instructions",
-    "recruitment",
-    "mortality",
-    "immigration",
-    "emigration",
-    "population census"
-  )
-  
-  animal_sheet_names <- sheets[
-    !(sheet_names %in% event_sheet_names)
-  ]
-  
-  animal_list <- lapply(
-    animal_sheet_names,
-    function(sheet) {
-      
-      raw <- readxl::read_excel(
-        file,
-        sheet = sheet
-      )
-      
-      process_animal_sheet(raw, sheet)
-    }
-  )
-  
-  animal_data <- bind_rows(animal_list)
-  
-  # Keep one register row per animal ID.
-  # If an animal appears in more than one register sheet,
-  # the first occurrence is retained.
-  
-  animal_data <- animal_data %>%
-    distinct(Animal_ID, .keep_all = TRUE)
-  
-  get_sheet <- function(sheet_name) {
-    
-    matched <- which(
-      tolower(trimws(sheets)) == tolower(sheet_name)
-    )
-    
-    if (length(matched) == 0) {
-      return(NULL)
-    }
-    
-    readxl::read_excel(
-      file,
-      sheet = sheets[matched[1]]
-    )
-  }
-  
-  recruitment_data <- process_recruitment(
-    get_sheet("Recruitment")
-  )
-  
-  mortality_data <- process_mortality(
-    get_sheet("Mortality")
-  )
-  
-  immigration_data <- process_immigration(
-    get_sheet("Immigration")
-  )
-  
-  emigration_data <- process_emigration(
-    get_sheet("Emigration")
-  )
-  
-  census_data <- process_census(
-    get_sheet("Population Census")
-  )
-  
-  list(
-    
-    animals = animal_data,
-    
-    recruitment = recruitment_data,
-    
-    mortality = mortality_data,
-    
-    immigration = immigration_data,
-    
-    emigration = emigration_data,
-    
-    census = census_data,
-    
-    sheets = sheets,
-    
-    animal_sheets = animal_sheet_names
-  )
-}
-
-
-# =========================================================
-# 5. POPULATION PROJECTION FUNCTION
-# =========================================================
-
-project_population <- function(
-    initial_population,
-    years,
-    survival,
-    fecundity,
-    immigration,
-    emigration,
-    harvest = 0,
-    female_proportion = 0.5) {
-  
-  population <- max(0, initial_population)
-  
-  results <- data.frame(
-    Year = 0,
-    Population = population,
-    Births = 0,
-    Deaths = 0,
-    Immigration = 0,
-    Emigration = 0,
-    Harvest = 0
-  )
-  
-  for (year in seq_len(years)) {
-    
-    births <- population *
-      female_proportion *
-      fecundity
-    
-    deaths <- population *
-      (1 - survival)
-    
-    new_population <- population +
-      births -
-      deaths +
-      immigration -
-      emigration -
-      harvest
-    
-    new_population <- max(0, new_population)
-    
-    results <- rbind(
-      results,
-      data.frame(
-        Year = year,
-        Population = new_population,
-        Births = births,
-        Deaths = deaths,
-        Immigration = immigration,
-        Emigration = emigration,
-        Harvest = harvest
-      )
-    )
-    
-    population <- new_population
-  }
-  
-  results
-}
-
-
-# =========================================================
-# 6. SHINY SERVER
-# =========================================================
+library(shinydashboard)
 
 server <- function(input, output, session) {
   
-  # -------------------------------------------------------
-  # Workbook upload
-  # -------------------------------------------------------
+  # ==========================================================
+  # 1. REACTIVE DATA STORAGE
+  # ==========================================================
   
-  workbook_data <- reactive({
+  animal_data <- reactiveVal(data.frame())
+  event_data <- reactiveVal(data.frame())
+  sighting_data <- reactiveVal(data.frame())
+  group_data <- reactiveVal(data.frame())
+  
+  upload_status <- reactiveVal("No workbook uploaded yet.")
+  upload_summary <- reactiveVal("")
+  
+  entry_message <- reactiveVal(NULL)
+  entry_success <- reactiveVal(FALSE)
+  
+  current_mode <- reactiveVal("individual")
+  
+  # ==========================================================
+  # 2. HELPER FUNCTIONS
+  # ==========================================================
+  
+  clean_names <- function(data) {
+    nm <- tolower(names(data))
+    nm <- gsub("[^a-z0-9]+", "_", nm)
+    nm <- gsub("^_|_$", "", nm)
+    names(data) <- nm
+    data
+  }
+  
+  get_column <- function(data, possible_names) {
+    matches <- intersect(possible_names, names(data))
+    if (length(matches) == 0) return(NULL)
+    matches[1]
+  }
+  
+  add_missing_column <- function(data, column, default = NA) {
+    if (!column %in% names(data)) {
+      data[[column]] <- default
+    }
+    data
+  }
+  
+  safe_date <- function(x) {
     
-    req(input$population_file)
+    if (inherits(x, "Date")) {
+      return(x)
+    }
     
-    validate(
-      need(
-        file.exists(input$population_file$datapath),
-        "The uploaded workbook could not be found."
-      )
+    if (inherits(x, "POSIXct") || inherits(x, "POSIXlt")) {
+      return(as.Date(x))
+    }
+    
+    if (is.numeric(x)) {
+      return(as.Date(x, origin = "1899-12-30"))
+    }
+    
+    suppressWarnings(as.Date(x))
+  }
+  
+  # ==========================================================
+  # 3. STANDARDISE ANIMAL DATA
+  # ==========================================================
+  
+  standardise_animals <- function(data) {
+    
+    data <- clean_names(data)
+    
+    aliases <- list(
+      animal_id = c("animal_id", "individual_id", "id", "tag_id"),
+      species = c("species", "common_name"),
+      sex = c("sex", "gender"),
+      dob = c("dob", "date_of_birth", "birth_date"),
+      age = c("age", "age_years"),
+      age_class = c("age_class", "ageclass"),
+      age_category = c("age_category", "age_group"),
+      park = c("park", "management_area", "management_park"),
+      population_status = c("population_status", "status"),
+      notch = c("notch", "ear_notch"),
+      location = c("location", "last_seen_location")
     )
     
-    tryCatch(
+    for (standard_name in names(aliases)) {
+      source_name <- get_column(data, aliases[[standard_name]])
       
-      process_workbook(
-        input$population_file$datapath
-      ),
-      
-      error = function(e) {
-        
-        showNotification(
-          paste(
-            "Workbook error:",
-            e$message
-          ),
-          type = "error",
-          duration = NULL
-        )
-        
-        NULL
+      if (!is.null(source_name) && source_name != standard_name) {
+        names(data)[names(data) == source_name] <- standard_name
       }
+    }
+    
+    required <- c(
+      "animal_id", "species", "sex", "dob", "age",
+      "age_class", "age_category", "park",
+      "population_status", "notch", "location"
     )
+    
+    for (column in required) {
+      data <- add_missing_column(data, column)
+    }
+    
+    data$animal_id <- as.character(data$animal_id)
+    data$species <- as.character(data$species)
+    data$sex <- as.character(data$sex)
+    data$park <- as.character(data$park)
+    data$age_class <- as.character(data$age_class)
+    data$age_category <- as.character(data$age_category)
+    data$population_status <- as.character(data$population_status)
+    data$notch <- as.character(data$notch)
+    data$location <- as.character(data$location)
+    
+    data$dob <- safe_date(data$dob)
+    data$age <- suppressWarnings(as.numeric(data$age))
+    
+    missing_age <- is.na(data$age) & !is.na(data$dob)
+    
+    data$age[missing_age] <-
+      as.numeric(Sys.Date() - data$dob[missing_age]) / 365.25
+    
+    data
+  }
+  
+  # ==========================================================
+  # 4. STANDARDISE EVENT DATA
+  # ==========================================================
+  
+  standardise_events <- function(data) {
+    
+    data <- clean_names(data)
+    
+    aliases <- list(
+      event_type = c("event_type", "event", "event_category", "type"),
+      date = c("date", "event_date", "record_date"),
+      animal_id = c("animal_id", "individual_id", "id"),
+      species = c("species"),
+      park = c("park", "management_area"),
+      count = c("count", "number", "quantity", "individuals"),
+      immigration_type = c("immigration_type", "immigration_source"),
+      cause = c("cause", "reason", "mortality_cause"),
+      notes = c("notes", "comments")
+    )
+    
+    for (standard_name in names(aliases)) {
+      source_name <- get_column(data, aliases[[standard_name]])
+      
+      if (!is.null(source_name) && source_name != standard_name) {
+        names(data)[names(data) == source_name] <- standard_name
+      }
+    }
+    
+    required <- c(
+      "event_type", "date", "animal_id", "species",
+      "park", "count", "immigration_type", "cause", "notes"
+    )
+    
+    for (column in required) {
+      data <- add_missing_column(data, column)
+    }
+    
+    data$event_type <- tolower(trimws(as.character(data$event_type)))
+    data$animal_id <- as.character(data$animal_id)
+    data$species <- as.character(data$species)
+    data$park <- as.character(data$park)
+    data$immigration_type <- as.character(data$immigration_type)
+    data$count <- suppressWarnings(as.numeric(data$count))
+    data$count[is.na(data$count)] <- 1
+    data$date <- safe_date(data$date)
+    
+    data
+  }
+  
+  # ==========================================================
+  # 5. STANDARDISE SIGHTINGS
+  # ==========================================================
+  
+  standardise_sightings <- function(data) {
+    
+    data <- clean_names(data)
+    
+    aliases <- list(
+      animal_id = c("animal_id", "individual_id", "id"),
+      date = c("date", "sighting_date", "observation_date"),
+      species = c("species"),
+      park = c("park", "management_area"),
+      location = c("location", "last_seen_location"),
+      notes = c("notes", "comments", "observation_notes")
+    )
+    
+    for (standard_name in names(aliases)) {
+      source_name <- get_column(data, aliases[[standard_name]])
+      
+      if (!is.null(source_name) && source_name != standard_name) {
+        names(data)[names(data) == source_name] <- standard_name
+      }
+    }
+    
+    for (column in c(
+      "animal_id", "date", "species", "park", "location", "notes"
+    )) {
+      data <- add_missing_column(data, column)
+    }
+    
+    data$date <- safe_date(data$date)
+    
+    data
+  }
+  
+  # ==========================================================
+  # 6. STANDARDISE GROUP DATA
+  # ==========================================================
+  
+  standardise_groups <- function(data) {
+    
+    data <- clean_names(data)
+    
+    aliases <- list(
+      group_id = c("group_id", "herd_id", "pack_id"),
+      date = c("date", "census_date", "survey_date"),
+      species = c("species"),
+      park = c("park", "management_area"),
+      group_size = c("group_size", "size", "number_of_animals"),
+      location = c("location", "site")
+    )
+    
+    for (standard_name in names(aliases)) {
+      source_name <- get_column(data, aliases[[standard_name]])
+      
+      if (!is.null(source_name) && source_name != standard_name) {
+        names(data)[names(data) == source_name] <- standard_name
+      }
+    }
+    
+    for (column in c(
+      "group_id", "date", "species", "park", "group_size", "location"
+    )) {
+      data <- add_missing_column(data, column)
+    }
+    
+    data$group_size <- suppressWarnings(as.numeric(data$group_size))
+    data$date <- safe_date(data$date)
+    
+    data
+  }
+  
+  # ==========================================================
+  # 7. EXCEL WORKBOOK UPLOAD
+  # ==========================================================
+  
+  observeEvent(input$upload_file, {
+    
+    req(input$upload_file)
+    
+    upload_status("Uploading workbook...")
+    upload_summary("")
+    
+    tryCatch({
+      
+      path <- input$upload_file$datapath
+      sheets <- readxl::excel_sheets(path)
+      
+      imported <- list()
+      
+      for (sheet in sheets) {
+        imported[[tolower(trimws(sheet))]] <-
+          readxl::read_excel(path, sheet = sheet) |>
+          as.data.frame()
+      }
+      
+      find_sheet <- function(possible_names) {
+        
+        matches <- intersect(possible_names, names(imported))
+        
+        if (length(matches) == 0) {
+          return(data.frame())
+        }
+        
+        imported[[matches[1]]]
+      }
+      
+      animals <- find_sheet(c(
+        "animals", "animal_registry", "registry", "individuals"
+      ))
+      
+      events <- find_sheet(c(
+        "events", "demographic_events", "population_events"
+      ))
+      
+      sightings <- find_sheet(c(
+        "sightings", "sighting_log", "follow_ups", "followups"
+      ))
+      
+      groups <- find_sheet(c(
+        "groups", "group_census", "group_data"
+      ))
+      
+      if (nrow(animals) == 0) {
+        stop("No Animals or Animal Registry worksheet was found.")
+      }
+      
+      animals <- standardise_animals(animals)
+      events <- standardise_events(events)
+      sightings <- standardise_sightings(sightings)
+      groups <- standardise_groups(groups)
+      
+      if (!"animal_id" %in% names(animals)) {
+        stop("The animal registry does not contain an Animal ID column.")
+      }
+      
+      animal_data(animals)
+      event_data(events)
+      sighting_data(sightings)
+      group_data(groups)
+      
+      upload_status("Workbook uploaded successfully.")
+      
+      upload_summary(paste(
+        "Animals:", nrow(animals),
+        "| Events:", nrow(events),
+        "| Sightings:", nrow(sightings),
+        "| Groups:", nrow(groups)
+      ))
+      
+      showNotification(
+        "Workbook successfully uploaded.",
+        type = "message",
+        duration = 5
+      )
+      
+    }, error = function(e) {
+      
+      upload_status("Workbook upload failed.")
+      upload_summary(e$message)
+      
+      showNotification(
+        paste("Upload error:", e$message),
+        type = "error",
+        duration = 10
+      )
+    })
+    
   })
   
+  output$upload_status <- renderText({
+    upload_status()
+  })
   
-  output$upload_status <- renderUI({
+  output$upload_summary <- renderText({
+    upload_summary()
+  })
+  
+  # ==========================================================
+  # 8. NAVIGATION
+  # ==========================================================
+  
+  observeEvent(input$individual_mode, {
+    current_mode("individual")
+  })
+  
+  observeEvent(input$population_mode, {
+    current_mode("population")
+  })
+  
+  output$mode_tabs <- renderUI({
     
-    req(input$population_file)
-    
-    data <- workbook_data()
-    
-    if (is.null(data)) {
+    if (current_mode() == "individual") {
       
-      return(
-        tags$p(
-          "Workbook could not be processed.",
-          style = "color: #ff7777; padding: 10px;"
+      div(
+        class = "top-navigation",
+        
+        tabsetPanel(
+          id = "individual_tabs",
+          
+          tabPanel(
+            "Population Overview",
+            value = "overview",
+            br(),
+            uiOutput("individual_overview")
+          ),
+          
+          tabPanel(
+            "Demographics",
+            value = "demographics",
+            br(),
+            uiOutput("demographics_content")
+          ),
+          
+          tabPanel(
+            "Sighting Log",
+            value = "sightings",
+            br(),
+            uiOutput("sighting_content")
+          ),
+          
+          tabPanel(
+            "Data Management",
+            value = "data",
+            br(),
+            uiOutput("data_management_content")
+          ),
+          
+          tabPanel(
+            "Glossary",
+            value = "glossary",
+            br(),
+            uiOutput("glossary_content")
+          )
+        )
+      )
+      
+    } else {
+      
+      div(
+        class = "top-navigation",
+        
+        tabsetPanel(
+          id = "population_tabs",
+          
+          tabPanel(
+            "Population Viability",
+            value = "viability",
+            br(),
+            uiOutput("viability_content")
+          ),
+          
+          tabPanel(
+            "Harvest",
+            value = "harvest",
+            br(),
+            uiOutput("harvest_content")
+          ),
+          
+          tabPanel(
+            "Growth",
+            value = "growth",
+            br(),
+            uiOutput("growth_content")
+          ),
+          
+          tabPanel(
+            "Glossary",
+            value = "population_glossary",
+            br(),
+            uiOutput("glossary_content")
+          )
         )
       )
     }
-    
-    tags$p(
-      paste(
-        "Workbook loaded:",
-        nrow(data$animals),
-        "animal records"
-      ),
-      style = "color: #a8e6a1; padding: 10px;"
-    )
   })
   
+  # ==========================================================
+  # 9. SHARED FILTERS
+  # ==========================================================
   
-  # -------------------------------------------------------
-  # Species filter
-  # -------------------------------------------------------
-  
-  observeEvent(workbook_data(), {
+  observe({
     
-    data <- workbook_data()
+    animals <- animal_data()
     
-    req(data)
+    if (nrow(animals) == 0) return()
     
-    species <- sort(
-      unique(
-        na.omit(data$animals$Species)
-      )
+    parks <- sort(unique(na.omit(animals$park)))
+    species <- sort(unique(na.omit(animals$species)))
+    sexes <- sort(unique(na.omit(animals$sex)))
+    age_classes <- sort(unique(na.omit(animals$age_class)))
+    
+    updateSelectInput(
+      session, "park_filter",
+      choices = c("All Parks", parks),
+      selected = if (
+        !is.null(input$park_filter) &&
+        input$park_filter %in% c("All Parks", parks)
+      ) input$park_filter else "All Parks"
     )
     
     updateSelectInput(
-      session,
-      "species_filter",
+      session, "species_filter",
       choices = c("All Species", species),
-      selected = "All Species"
+      selected = if (
+        !is.null(input$species_filter) &&
+        input$species_filter %in% c("All Species", species)
+      ) input$species_filter else "All Species"
     )
     
+    updateSelectInput(
+      session, "sex_filter",
+      choices = c("All", sexes),
+      selected = if (
+        !is.null(input$sex_filter) &&
+        input$sex_filter %in% c("All", sexes)
+      ) input$sex_filter else "All"
+    )
+    
+    updateSelectInput(
+      session, "age_class_filter",
+      choices = c("All", age_classes),
+      selected = if (
+        !is.null(input$age_class_filter) &&
+        input$age_class_filter %in% c("All", age_classes)
+      ) input$age_class_filter else "All"
+    )
   })
   
+  observeEvent(input$reset_filters, {
+    
+    updateSelectInput(session, "park_filter", selected = "All Parks")
+    updateSelectInput(session, "species_filter", selected = "All Species")
+    updateSelectInput(session, "sex_filter", selected = "All")
+    updateSelectInput(session, "age_class_filter", selected = "All")
+  })
   
-  # -------------------------------------------------------
-  # Filtered animal records
-  # -------------------------------------------------------
+  # ==========================================================
+  # 10. FILTERED DATA
+  # ==========================================================
   
   filtered_animals <- reactive({
     
-    req(workbook_data())
+    data <- animal_data()
     
-    data <- workbook_data()$animals
+    if (nrow(data) == 0) return(data)
+    
+    if (!is.null(input$park_filter) &&
+        input$park_filter != "All Parks") {
+      data <- data |> filter(park == input$park_filter)
+    }
     
     if (!is.null(input$species_filter) &&
         input$species_filter != "All Species") {
-      
-      data <- data %>%
-        filter(
-          Species == input$species_filter
-        )
+      data <- data |> filter(species == input$species_filter)
     }
     
     if (!is.null(input$sex_filter) &&
         input$sex_filter != "All") {
-      
-      data <- data %>%
-        filter(
-          Sex == input$sex_filter
-        )
+      data <- data |> filter(sex == input$sex_filter)
     }
     
-    if (!is.null(input$age_filter) &&
-        input$age_filter != "All") {
-      
-      data <- data %>%
-        filter(
-          Age_Class == input$age_filter
-        )
+    if (!is.null(input$age_class_filter) &&
+        input$age_class_filter != "All") {
+      data <- data |> filter(age_class == input$age_class_filter)
     }
     
     data
   })
   
-  
-  # -------------------------------------------------------
-  # Filtered event records
-  # -------------------------------------------------------
-  
-  filter_species <- function(data) {
+  filtered_events <- reactive({
     
-    if (is.null(data) || nrow(data) == 0) {
-      return(data)
+    data <- event_data()
+    
+    if (nrow(data) == 0) return(data)
+    
+    if (!is.null(input$park_filter) &&
+        input$park_filter != "All Parks") {
+      data <- data |> filter(park == input$park_filter)
     }
     
     if (!is.null(input$species_filter) &&
-        input$species_filter != "All Species" &&
-        "Species" %in% names(data)) {
-      
-      data <- data %>%
-        filter(
-          Species == input$species_filter
-        )
+        input$species_filter != "All Species") {
+      data <- data |> filter(species == input$species_filter)
     }
     
     data
-  }
-  
-  
-  recruitment_data <- reactive({
-    req(workbook_data())
-    filter_species(workbook_data()$recruitment)
   })
   
-  mortality_data <- reactive({
-    req(workbook_data())
-    filter_species(workbook_data()$mortality)
+  filtered_sightings <- reactive({
+    
+    data <- sighting_data()
+    
+    if (nrow(data) == 0) return(data)
+    
+    if (!is.null(input$park_filter) &&
+        input$park_filter != "All Parks") {
+      data <- data |> filter(park == input$park_filter)
+    }
+    
+    if (!is.null(input$species_filter) &&
+        input$species_filter != "All Species") {
+      data <- data |> filter(species == input$species_filter)
+    }
+    
+    data
   })
   
-  immigration_data <- reactive({
-    req(workbook_data())
-    filter_species(workbook_data()$immigration)
+  filtered_groups <- reactive({
+    
+    data <- group_data()
+    
+    if (nrow(data) == 0) return(data)
+    
+    if (!is.null(input$park_filter) &&
+        input$park_filter != "All Parks") {
+      data <- data |> filter(park == input$park_filter)
+    }
+    
+    if (!is.null(input$species_filter) &&
+        input$species_filter != "All Species") {
+      data <- data |> filter(species == input$species_filter)
+    }
+    
+    data
   })
   
-  emigration_data <- reactive({
-    req(workbook_data())
-    filter_species(workbook_data()$emigration)
+  # ==========================================================
+  # 11. DATA STATUS
+  # ==========================================================
+  
+  output$data_status <- renderText({
+    
+    if (nrow(animal_data()) == 0) {
+      return("No workbook uploaded")
+    }
+    
+    paste(
+      "Animals:", nrow(animal_data()),
+      "\nEvents:", nrow(event_data()),
+      "\nSightings:", nrow(sighting_data()),
+      "\nGroups:", nrow(group_data())
+    )
   })
   
-  census_data <- reactive({
-    req(workbook_data())
-    filter_species(workbook_data()$census)
-  })
+  # ==========================================================
+  # 12. POPULATION OVERVIEW
+  # ==========================================================
   
-  
-  # -------------------------------------------------------
-  # Current population
-  # -------------------------------------------------------
-  
-  active_animals <- reactive({
+  output$individual_overview <- renderUI({
     
     data <- filtered_animals()
     
-    data %>%
-      filter(
-        tolower(Population_Status) %in%
-          c("active", "alive", "present")
+    if (nrow(data) == 0) {
+      
+      return(
+        div(
+          class = "content-card",
+          h4("Population Overview", class = "section-title"),
+          p("Upload an animal registry workbook to view population information.")
+        )
       )
-  })
-  
-  
-  # =======================================================
-  # 7. POPULATION OVERVIEW
-  # =======================================================
-  
-  output$total_population <- renderValueBox({
+    }
     
-    valueBox(
-      value = nrow(active_animals()),
-      subtitle = "Total Active Population",
-      icon = icon("paw"),
-      color = "green"
+    total_animals <- nrow(data)
+    
+    male_count <- sum(
+      tolower(data$sex) %in% c("male", "m"),
+      na.rm = TRUE
     )
-  })
-  
-  
-  output$male_population <- renderValueBox({
     
-    valueBox(
-      value = sum(
-        active_animals()$Sex == "Male",
-        na.rm = TRUE
+    female_count <- sum(
+      tolower(data$sex) %in% c("female", "f"),
+      na.rm = TRUE
+    )
+    
+    species_count <- length(unique(na.omit(data$species)))
+    
+    tagList(
+      
+      fluidRow(
+        column(
+          3,
+          div(
+            class = "metric-card",
+            div(class = "metric-label", "Registered Animals"),
+            div(class = "metric-value", total_animals)
+          )
+        ),
+        
+        column(
+          3,
+          div(
+            class = "metric-card",
+            div(class = "metric-label", "Male Animals"),
+            div(class = "metric-value", male_count)
+          )
+        ),
+        
+        column(
+          3,
+          div(
+            class = "metric-card",
+            div(class = "metric-label", "Female Animals"),
+            div(class = "metric-value", female_count)
+          )
+        ),
+        
+        column(
+          3,
+          div(
+            class = "metric-card",
+            div(class = "metric-label", "Species"),
+            div(class = "metric-value", species_count)
+          )
+        )
       ),
-      subtitle = "Male Animals",
-      icon = icon("mars"),
-      color = "blue"
-    )
-  })
-  
-  
-  output$female_population <- renderValueBox({
-    
-    valueBox(
-      value = sum(
-        active_animals()$Sex == "Female",
-        na.rm = TRUE
+      
+      div(
+        class = "content-card",
+        h4("Population Structure", class = "section-title"),
+        plotOutput("overview_sex_plot", height = "300px")
       ),
-      subtitle = "Female Animals",
-      icon = icon("venus"),
-      color = "purple"
+      
+      div(
+        class = "content-card",
+        h4("Population by Species", class = "section-title"),
+        plotOutput("overview_species_plot", height = "300px")
+      ),
+      
+      div(
+        class = "content-card",
+        h4("Demographic Events", class = "section-title"),
+        DTOutput("overview_events_table")
+      )
     )
   })
   
-  
-  output$species_count <- renderValueBox({
+  output$overview_sex_plot <- renderPlot({
     
-    valueBox(
-      value = n_distinct(active_animals()$Species),
-      subtitle = "Species Represented",
-      icon = icon("leaf"),
-      color = "olive"
-    )
+    data <- filtered_animals()
+    
+    validate(need(nrow(data) > 0, "No animal data available."))
+    
+    plot_data <- data |>
+      mutate(sex = ifelse(is.na(sex) | sex == "", "Unknown", sex)) |>
+      count(sex)
+    
+    ggplot(plot_data, aes(x = sex, y = n, fill = sex)) +
+      geom_col() +
+      labs(x = "Sex", y = "Number of Animals") +
+      theme_minimal() +
+      theme(legend.position = "none")
   })
   
-  
-  output$species_plot <- renderPlot({
+  output$overview_species_plot <- renderPlot({
     
-    data <- active_animals()
+    data <- filtered_animals()
     
-    validate(
-      need(nrow(data) > 0, "No animal records available.")
-    )
+    validate(need(nrow(data) > 0, "No animal data available."))
+    
+    species_summary <- data |>
+      filter(!is.na(species), species != "") |>
+      count(species, sort = TRUE)
+    
+    validate(need(nrow(species_summary) > 0, "No species data available."))
     
     ggplot(
-      data,
-      aes(
-        x = Species,
-        fill = Species
-      )
+      species_summary,
+      aes(x = reorder(species, -n), y = n)
     ) +
-      geom_bar() +
+      geom_col(fill = "#397D54", width = 0.7) +
       labs(
-        x = NULL,
-        y = "Number of Animals"
+        x = "Species",
+        y = "Number of Animals",
+        title = "Animals by Species"
       ) +
       theme_minimal() +
       theme(
-        legend.position = "none",
         axis.text.x = element_text(
-          angle = 30,
-          hjust = 1
+          angle = 45,
+          hjust = 1,
+          size = 10
+        ),
+        axis.title = element_text(face = "bold"),
+        plot.title = element_text(face = "bold")
+      )
+  })
+  
+  output$overview_events_table <- renderDT({
+    
+    data <- filtered_events()
+    
+    if (nrow(data) == 0) {
+      return(datatable(
+        data.frame(Message = "No demographic event records available.")
+      ))
+    }
+    
+    datatable(
+      data,
+      options = list(pageLength = 5, scrollX = TRUE)
+    )
+  })
+  
+  # ==========================================================
+  # 13. DEMOGRAPHICS
+  # ==========================================================
+  
+  output$demographics_content <- renderUI({
+    
+    div(
+      class = "content-card",
+      
+      h4("Population Demographics", class = "section-title"),
+      
+      fluidRow(
+        column(
+          6,
+          h5("Age Distribution"),
+          plotOutput("age_distribution", height = "300px")
+        ),
+        
+        column(
+          6,
+          h5("Age Pyramid"),
+          plotOutput("age_pyramid", height = "300px")
+        )
+      ),
+      
+      tags$hr(),
+      
+      fluidRow(
+        column(
+          6,
+          h5("Group Sizes"),
+          plotOutput("group_size_plot", height = "300px")
+        )
+      ),
+      
+      tags$hr(),
+      
+      h5("Demographic Event Summary"),
+      DTOutput("demographic_events_table")
+    )
+  })
+  
+  output$age_distribution <- renderPlot({
+    
+    data <- filtered_animals() |>
+      filter(!is.na(age), is.finite(age))
+    
+    validate(need(nrow(data) > 0, "No age data available."))
+    
+    ggplot(data, aes(x = age)) +
+      geom_histogram(
+        bins = 12,
+        fill = "#397D54",
+        color = "white"
+      ) +
+      labs(x = "Age (years)", y = "Number of Animals") +
+      theme_minimal()
+  })
+  
+  
+  output$age_pyramid <- renderPlot({
+    
+    data <- filtered_animals() |>
+      filter(
+        !is.na(age_class),
+        !is.na(sex),
+        trimws(age_class) != "",
+        trimws(sex) != ""
+      )
+    
+    validate(need(
+      nrow(data) > 0,
+      "Age class and sex data are required."
+    ))
+    
+    # Set the required age-class order
+    age_order <- c(
+      "Adult",
+      "Subadult",
+      "Juvenile",
+      "Calf"
+    )
+    
+    pyramid <- data |>
+      mutate(
+        age_class = case_when(
+          tolower(trimws(age_class)) == "adult" ~ "Adult",
+          tolower(trimws(age_class)) == "subadult" ~ "Subadult",
+          tolower(trimws(age_class)) == "juvenile" ~ "Juvenile",
+          tolower(trimws(age_class)) == "calf" ~ "Calf",
+          TRUE ~ NA_character_
+        ),
+        sex_group = case_when(
+          tolower(trimws(sex)) %in% c("male", "m") ~ "Male",
+          tolower(trimws(sex)) %in% c("female", "f") ~ "Female"
+         
+        )
+      ) |>
+      filter(!is.na(age_class)) |>
+      mutate(
+        age_class = factor(age_class, levels = age_order),
+        sex_group = factor(
+          sex_group,
+          levels = c("Male", "Female")
+        )
+      ) |>
+      count(age_class, sex_group) |>
+      complete(
+        age_class,
+        sex_group,
+        fill = list(n = 0)
+      ) |>
+      mutate(
+        pyramid_count = ifelse(
+          sex_group == "Male",
+          -n,
+          n
         )
       )
+    
+    validate(need(
+      nrow(pyramid) > 0,
+      "No recognised age classes were found."
+    ))
+    
+    ggplot(
+      pyramid,
+      aes(
+        x = age_class,
+        y = pyramid_count,
+        fill = sex_group
+      )
+    ) +
+      geom_col(position = "identity", width = 0.7) +
+      coord_flip() +
+      scale_x_discrete(
+        limits = rev(age_order),
+        drop = FALSE
+      ) +
+      scale_y_continuous(
+        labels = function(x) abs(x)
+      ) +
+      labs(
+        x = "Age Class",
+        y = "Number of Animals",
+        fill = "Sex"
+      ) +
+      theme_minimal() +
+      theme(
+        axis.text = element_text(size = 11),
+        axis.title = element_text(face = "bold"),
+        legend.position = "bottom"
+      )
   })
   
   
-  output$sex_plot <- renderPlot({
+  output$group_size_plot <- renderPlot({
     
-    data <- active_animals()
+    data <- filtered_groups() |>
+      filter(!is.na(group_size), is.finite(group_size))
     
-    validate(
-      need(nrow(data) > 0, "No animal records available.")
-    )
+    validate(need(
+      nrow(data) > 0,
+      "No group census data available."
+    ))
     
-    ggplot(
-      data,
-      aes(
-        x = Sex,
-        fill = Sex
-      )
-    ) +
-      geom_bar() +
+    ggplot(data, aes(x = group_size)) +
+      geom_histogram(
+        bins = 10,
+        fill = "#397D54",
+        color = "white"
+      ) +
       labs(
-        x = NULL,
-        y = "Number of Animals"
+        x = "Group Size",
+        y = "Number of Groups"
       ) +
       theme_minimal()
   })
   
-  
-  output$age_class_plot <- renderPlot({
+  output$demographic_events_table <- renderDT({
     
-    data <- active_animals()
+    data <- filtered_events()
     
-    validate(
-      need(nrow(data) > 0, "No animal records available.")
-    )
+    if (nrow(data) == 0) {
+      return(datatable(
+        data.frame(Message = "No demographic events available.")
+      ))
+    }
     
-    ggplot(
-      data,
-      aes(
-        x = Age_Class,
-        fill = Age_Class
-      )
-    ) +
-      geom_bar() +
-      labs(
-        x = NULL,
-        y = "Number of Animals"
-      ) +
-      theme_minimal()
-  })
-  
-  
-  output$age_category_plot <- renderPlot({
-    
-    data <- active_animals()
-    
-    validate(
-      need(nrow(data) > 0, "No animal records available.")
-    )
-    
-    ggplot(
-      data,
-      aes(
-        x = Age_Category,
-        fill = Age_Category
-      )
-    ) +
-      geom_bar() +
-      labs(
-        x = NULL,
-        y = "Number of Animals"
-      ) +
-      theme_minimal()
-  })
-  
-  
-  output$population_summary <- renderDT({
-    
-    data <- active_animals()
-    
-    summary_data <- data %>%
-      group_by(Species) %>%
+    summary_data <- data |>
+      group_by(event_type) |>
       summarise(
-        Total = n(),
-        Males = sum(Sex == "Male", na.rm = TRUE),
-        Females = sum(Sex == "Female", na.rm = TRUE),
-        Unknown_Sex = sum(Sex == "Unknown", na.rm = TRUE),
+        Total = sum(count, na.rm = TRUE),
+        Records = n(),
         .groups = "drop"
       )
     
-    datatable(
-      summary_data,
-      options = list(
-        pageLength = 10,
-        scrollX = TRUE
-      ),
-      rownames = FALSE
-    )
+    datatable(summary_data, options = list(pageLength = 8))
   })
   
+  # ==========================================================
+  # 14. SIGHTING LOG
+  # ==========================================================
   
-  # =======================================================
-  # 8. DEMOGRAPHIC DYNAMICS
-  # =======================================================
-  
-  confirmed_recruitment <- reactive({
+  output$sighting_content <- renderUI({
     
-    data <- recruitment_data()
-    
-    if (nrow(data) == 0) {
-      return(data)
-    }
-    
-    data %>%
-      filter(
-        tolower(Status) == "confirmed"
-      )
-  })
-  
-  
-  confirmed_births <- reactive({
-    
-    data <- confirmed_recruitment()
-    
-    if (nrow(data) == 0) {
-      return(data)
-    }
-    
-    data %>%
-      filter(
-        grepl(
-          "birth",
-          Recruitment_Type,
-          ignore.case = TRUE
-        )
-      )
-  })
-  
-  
-  confirmed_mortality <- reactive({
-    
-    data <- mortality_data()
-    
-    if (nrow(data) == 0) {
-      return(data)
-    }
-    
-    data %>%
-      filter(
-        tolower(Confirmation_Status) == "confirmed"
-      )
-  })
-  
-  
-  confirmed_immigration <- reactive({
-    
-    data <- immigration_data()
-    
-    if (nrow(data) == 0) {
-      return(data)
-    }
-    
-    data %>%
-      filter(
-        tolower(Confirmation_Status) == "confirmed"
-      )
-  })
-  
-  
-  confirmed_emigration <- reactive({
-    
-    data <- emigration_data()
-    
-    if (nrow(data) == 0) {
-      return(data)
-    }
-    
-    data %>%
-      filter(
-        tolower(Confirmation_Status) == "confirmed"
-      )
-  })
-  
-  
-  output$birth_count <- renderValueBox({
-    
-    valueBox(
-      nrow(confirmed_births()),
-      "Confirmed Births",
-      icon = icon("child"),
-      color = "green"
-    )
-  })
-  
-  
-  output$mortality_count <- renderValueBox({
-    
-    valueBox(
-      nrow(confirmed_mortality()),
-      "Confirmed Deaths",
-      icon = icon("heartbeat"),
-      color = "red"
-    )
-  })
-  
-  
-  output$immigration_count <- renderValueBox({
-    
-    data <- confirmed_immigration()
-    
-    valueBox(
-      nrow(data),
-      "Confirmed Immigration",
-      icon = icon("sign-in"),
-      color = "blue"
-    )
-  })
-  
-  
-  output$emigration_count <- renderValueBox({
-    
-    data <- confirmed_emigration()
-    
-    valueBox(
-      nrow(data),
-      "Confirmed Emigration",
-      icon = icon("sign-out"),
-      color = "yellow"
-    )
-  })
-  
-  
-  output$recruitment_table <- renderDT({
-    
-    datatable(
-      recruitment_data(),
-      options = list(
-        pageLength = 5,
-        scrollX = TRUE
-      ),
-      rownames = FALSE
-    )
-  })
-  
-  
-  output$mortality_table <- renderDT({
-    
-    datatable(
-      mortality_data(),
-      options = list(
-        pageLength = 5,
-        scrollX = TRUE
-      ),
-      rownames = FALSE
-    )
-  })
-  
-  
-  output$immigration_table <- renderDT({
-    
-    datatable(
-      immigration_data(),
-      options = list(
-        pageLength = 5,
-        scrollX = TRUE
-      ),
-      rownames = FALSE
-    )
-  })
-  
-  
-  output$emigration_table <- renderDT({
-    
-    datatable(
-      emigration_data(),
-      options = list(
-        pageLength = 5,
-        scrollX = TRUE
-      ),
-      rownames = FALSE
-    )
-  })
-  
-  
-  output$demographic_trend <- renderPlot({
-    
-    births <- confirmed_births() %>%
-      transmute(
-        Date = Event_Date,
-        Event = "Birth"
-      )
-    
-    deaths <- confirmed_mortality() %>%
-      transmute(
-        Date = Date_of_Death,
-        Event = "Mortality"
-      )
-    
-    immigration <- confirmed_immigration() %>%
-      transmute(
-        Date = Arrival_Date,
-        Event = paste(
-          "Immigration",
-          Immigration_Type
-        )
-      )
-    
-    emigration <- confirmed_emigration() %>%
-      transmute(
-        Date = Departure_Date,
-        Event = paste(
-          "Emigration",
-          Emigration_Type
-        )
-      )
-    
-    events <- bind_rows(
-      births,
-      deaths,
-      immigration,
-      emigration
-    ) %>%
-      filter(!is.na(Date)) %>%
-      mutate(
-        Year = lubridate::year(Date)
-      ) %>%
-      count(Year, Event, name = "Records")
-    
-    validate(
-      need(
-        nrow(events) > 0,
-        "No dated demographic events are available."
-      )
-    )
-    
-    ggplot(
-      events,
-      aes(
-        x = Year,
-        y = Records,
-        colour = Event,
-        group = Event
-      )
-    ) +
-      geom_line(linewidth = 1) +
-      geom_point(size = 2) +
-      scale_x_continuous(
-        breaks = scales::pretty_breaks()
-      ) +
-      labs(
-        x = "Year",
-        y = "Number of Events",
-        colour = "Event Type"
-      ) +
-      theme_minimal()
-  })
-  
-  
-  output$population_balance <- renderDT({
-    
-    births <- nrow(confirmed_births())
-    
-    deaths <- nrow(confirmed_mortality())
-    
-    immigration <- confirmed_immigration()
-    
-    natural_immigration <- sum(
-      tolower(immigration$Immigration_Type) == "natural",
-      na.rm = TRUE
-    )
-    
-    managed_immigration <- sum(
-      tolower(immigration$Immigration_Type) == "managed",
-      na.rm = TRUE
-    )
-    
-    emigration <- confirmed_emigration()
-    
-    natural_emigration <- sum(
-      tolower(emigration$Emigration_Type) == "natural",
-      na.rm = TRUE
-    )
-    
-    managed_emigration <- sum(
-      tolower(emigration$Emigration_Type) == "managed",
-      na.rm = TRUE
-    )
-    
-    balance <- data.frame(
+    div(
+      class = "content-card",
       
-      Demographic_Process = c(
-        "Births",
-        "Mortality",
-        "Natural Immigration",
-        "Managed Immigration",
-        "Natural Emigration",
-        "Managed Emigration"
+      h4(
+        "Wildlife Follow-up and Sighting Log",
+        class = "section-title"
       ),
       
-      Recorded_Events = c(
-        births,
-        deaths,
-        natural_immigration,
-        managed_immigration,
-        natural_emigration,
-        managed_emigration
+      p(
+        "Review recorded animal sightings, last-seen information",
+        "and follow-up observations."
       ),
       
-      Population_Impact = c(
-        births,
-        -deaths,
-        natural_immigration,
-        managed_immigration,
-        -natural_emigration,
-        -managed_emigration
-      )
-    )
-    
-    datatable(
-      balance,
-      options = list(
-        paging = FALSE,
-        searching = FALSE,
-        info = FALSE
-      ),
-      rownames = FALSE
+      DTOutput("sighting_table")
     )
   })
   
-  
-  # =======================================================
-  # 9. POPULATION GROWTH
-  # =======================================================
-  
-  growth_results <- reactive({
+  output$sighting_table <- renderDT({
     
-    data <- active_animals()
+    data <- filtered_sightings()
     
-    initial_population <- nrow(data)
+    if (nrow(data) == 0) {
+      return(datatable(
+        data.frame(Message = "No sighting records available.")
+      ))
+    }
     
-    female_adults <- sum(
-      data$Sex == "Female" &
-        data$Age_Class == "Adult",
-      na.rm = TRUE
+    datatable(
+      data,
+      options = list(pageLength = 10, scrollX = TRUE),
+      filter = "top"
     )
+  })
+  
+  # ==========================================================
+  # 15. DATA MANAGEMENT
+  # ==========================================================
+  
+  output$data_management_content <- renderUI({
     
-    female_proportion <- if (initial_population > 0) {
-      female_adults / initial_population
+    div(
+      class = "content-card",
+      
+      h4("Animal Registry Management", class = "section-title"),
+      
+      p(
+        "Upload an Excel workbook containing the animal registry",
+        "and optional demographic worksheets."
+      ),
+      
+      fileInput(
+        "upload_file",
+        "Upload demographic workbook",
+        accept = c(".xlsx", ".xls")
+      ),
+      
+      div(
+        class = "content-card",
+        h5("Workbook Upload Status"),
+        textOutput("upload_status"),
+        textOutput("upload_summary"),
+        textOutput("data_status")
+      ),
+      
+      tags$hr(),
+      
+      h5("Add Animal / Record Demographic Event"),
+      
+      p(
+        "Use this form to register an animal and record a birth,",
+        "mortality, immigration or emigration event."
+      ),
+      
+      fluidRow(
+        column(
+          6,
+          textInput(
+            "animal_id",
+            "Animal ID",
+            placeholder = "e.g. LION-001"
+          )
+        ),
+        column(
+          6,
+          selectInput(
+            "animal_species",
+            "Species",
+            choices = c(
+              "Lion", "Elephant", "Rhino", "Leopard",
+              "Buffalo", "Giraffe", "Zebra", "Wild Dog", "Other"
+            )
+          )
+        )
+      ),
+      
+      fluidRow(
+        column(
+          6,
+          selectInput(
+            "animal_sex",
+            "Sex",
+            choices = c("Unknown", "Male", "Female")
+          )
+        ),
+        column(
+          6,
+          textInput("animal_park", "Name of Park")
+        )
+      ),
+      
+      textInput(
+        "animal_location",
+        "Location",
+        placeholder = "Enter location, area or GPS coordinates"
+      ),
+      
+      selectInput(
+        "event_type",
+        "Type of Event",
+        choices = c(
+          "Birth", "Mortality", "Immigration", "Emigration"
+        )
+      ),
+      
+      conditionalPanel(
+        condition = "input.event_type == 'Birth'",
+        dateInput(
+          "birth_date",
+          "Date of Birth",
+          value = Sys.Date()
+        )
+      ),
+      
+      conditionalPanel(
+        condition = "input.event_type == 'Mortality'",
+        dateInput(
+          "death_date",
+          "Date of Death",
+          value = Sys.Date()
+        )
+      ),
+      
+      conditionalPanel(
+        condition = "input.event_type == 'Immigration'",
+        dateInput(
+          "arrival_date",
+          "Date of Arrival",
+          value = Sys.Date()
+        ),
+        radioButtons(
+          "immigration_type",
+          "Type of Immigration",
+          choices = c("Natural", "Artificial"),
+          inline = TRUE
+        )
+      ),
+      
+      conditionalPanel(
+        condition = "input.event_type == 'Emigration'",
+        dateInput(
+          "departure_date",
+          "Date Animal Left",
+          value = Sys.Date()
+        ),
+        radioButtons(
+          "emigration_type",
+          "Type of Emigration",
+          choices = c("Natural", "Artificial"),
+          inline = TRUE
+        )
+      ),
+      
+      fluidRow(
+        column(
+          6,
+          dateInput(
+            "recorded_date",
+            "Date Recorded",
+            value = Sys.Date()
+          )
+        ),
+        column(
+          6,
+          textInput(
+            "recorded_time",
+            "Time Recorded (24-hour format)",
+            value = format(Sys.time(), "%H:%M")
+          )
+        )
+      ),
+      
+      textAreaInput(
+        "event_notes",
+        "Additional Notes",
+        placeholder = "Enter additional information...",
+        rows = 3
+      ),
+      
+      actionButton(
+        "save_animal_event",
+        "Save Animal / Event",
+        icon = icon("save"),
+        class = "btn-success"
+      ),
+      
+      br(),
+      br(),
+      
+      tags$hr(),
+      
+      h5("Animal Registry"),
+      
+      p(
+        class = "help-text",
+        "Select rows in the table to delete registry records."
+      ),
+      
+      actionButton(
+        "delete_animals",
+        "Delete Selected Animals",
+        class = "btn-danger btn-sm"
+      ),
+      
+      br(),
+      br(),
+      
+      downloadButton(
+        "download_registry",
+        "Download Filtered Registry"
+      ),
+      
+      br(),
+      br(),
+      
+      DTOutput("registry_table")
+    )
+  })
+  
+  output$animal_entry_status <- renderUI({
+    
+    message <- entry_message()
+    
+    if (is.null(message)) return(NULL)
+    
+    if (entry_success()) {
+      div(
+        class = "alert alert-success",
+        icon("check-circle"),
+        message
+      )
     } else {
-      0
+      div(
+        class = "alert alert-danger",
+        icon("exclamation-circle"),
+        message
+      )
+    }
+  })
+  
+  # ==========================================================
+  # 16. SAVE ANIMAL AND DEMOGRAPHIC EVENT
+  # ==========================================================
+  
+  observeEvent(input$save_animal_event, {
+    
+    entry_message(NULL)
+    entry_success(FALSE)
+    
+    if (is.null(input$animal_id) ||
+        trimws(input$animal_id) == "") {
+      entry_message("Please enter an Animal ID.")
+      return()
     }
     
-    project_population(
+    if (is.null(input$animal_park) ||
+        trimws(input$animal_park) == "") {
+      entry_message("Please enter the name of the park.")
+      return()
+    }
+    
+    if (is.null(input$animal_location) ||
+        trimws(input$animal_location) == "") {
+      entry_message("Please enter the animal's location.")
+      return()
+    }
+    
+    event_date <- NULL
+    event_subtype <- NA_character_
+    population_status <- "Active"
+    date_of_birth <- as.Date(NA)
+    
+    if (input$event_type == "Birth") {
+      event_date <- input$birth_date
+      date_of_birth <- input$birth_date
+    } else if (input$event_type == "Mortality") {
+      event_date <- input$death_date
+      population_status <- "Deceased"
+    } else if (input$event_type == "Immigration") {
+      event_date <- input$arrival_date
+      event_subtype <- input$immigration_type
+    } else if (input$event_type == "Emigration") {
+      event_date <- input$departure_date
+      event_subtype <- input$emigration_type
+      population_status <- "Emigrated"
+    }
+    
+    if (is.null(event_date) || is.na(event_date)) {
+      entry_message("Please enter the relevant event date.")
+      return()
+    }
+    
+    if (is.null(input$recorded_time) ||
+        !grepl(
+          "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          input$recorded_time
+        )) {
+      entry_message("Please enter time in HH:MM format, e.g. 14:30.")
+      return()
+    }
+    
+    animal_id <- trimws(input$animal_id)
+    animals <- animal_data()
+    
+    if (nrow(animals) == 0) {
+      animals <- standardise_animals(data.frame())
+    }
+    
+    existing <- nrow(animals) > 0 &&
+      animal_id %in% as.character(animals$animal_id)
+    
+    animal_record <- data.frame(
+      animal_id = animal_id,
+      species = input$animal_species,
+      sex = input$animal_sex,
+      dob = as.Date(date_of_birth),
+      age = NA_real_,
+      age_class = NA_character_,
+      age_category = NA_character_,
+      park = input$animal_park,
+      population_status = population_status,
+      notch = NA_character_,
+      location = input$animal_location,
+      stringsAsFactors = FALSE
+    )
+    
+    if (!existing) {
+      animals <- bind_rows(animals, animal_record)
+    } else {
+      idx <- which(animals$animal_id == animal_id)
       
-      initial_population = initial_population,
-      
-      years = input$growth_years,
-      
-      survival = input$growth_survival,
-      
-      fecundity = input$growth_fecundity,
-      
-      immigration = input$growth_immigration,
-      
-      emigration = input$growth_emigration,
-      
-      harvest = input$growth_harvest,
-      
-      female_proportion = female_proportion
+      animals$park[idx] <- input$animal_park
+      animals$location[idx] <- input$animal_location
+      animals$population_status[idx] <- population_status
+    }
+    
+    animal_data(animals)
+    
+    recorded_at <- as.POSIXct(
+      paste(input$recorded_date, input$recorded_time),
+      format = "%Y-%m-%d %H:%M",
+      tz = "Africa/Johannesburg"
+    )
+    
+    event_record <- data.frame(
+      event_id = paste0(
+        "EVT-", format(Sys.time(), "%Y%m%d%H%M%S"),
+        "-", animal_id
+      ),
+      event_type = tolower(input$event_type),
+      date = as.Date(event_date),
+      recorded_at = recorded_at,
+      animal_id = animal_id,
+      species = input$animal_species,
+      park = input$animal_park,
+      location = input$animal_location,
+      count = 1,
+      immigration_type = if (
+        input$event_type %in% c("Immigration", "Emigration")
+      ) event_subtype else NA_character_,
+      cause = if (input$event_type == "Mortality") {
+        input$event_notes
+      } else {
+        NA_character_
+      },
+      notes = input$event_notes,
+      stringsAsFactors = FALSE
+    )
+    
+    events <- event_data()
+    
+    event_data(bind_rows(events, event_record))
+    
+    entry_success(TRUE)
+    
+    entry_message(paste(
+      input$event_type,
+      "record for animal",
+      animal_id,
+      "was successfully saved."
+    ))
+    
+    showNotification(
+      "Animal and demographic event saved successfully.",
+      type = "message"
     )
   })
   
+  # ==========================================================
+  # 17. ADD ANIMAL TO REGISTRY
+  # ==========================================================
   
-  output$growth_plot <- renderPlot({
+  observeEvent(input$add_animal, {
     
-    data <- growth_results()
+    req(input$new_animal_id)
+    
+    if (trimws(input$new_animal_id) == "") {
+      showNotification(
+        "Please enter an Animal ID.",
+        type = "error"
+      )
+      return()
+    }
+    
+    data <- animal_data()
+    
+    if (nrow(data) > 0 &&
+        input$new_animal_id %in% data$animal_id) {
+      
+      showNotification(
+        "That Animal ID already exists.",
+        type = "error"
+      )
+      return()
+    }
+    
+    dob <- safe_date(input$new_dob)
+    
+    age <- if (!is.na(dob)) {
+      as.numeric(Sys.Date() - dob) / 365.25
+    } else {
+      NA_real_
+    }
+    
+    new_record <- data.frame(
+      animal_id = input$new_animal_id,
+      species = input$new_species,
+      sex = input$new_sex,
+      dob = dob,
+      age = age,
+      age_class = input$new_age_class,
+      age_category = NA_character_,
+      park = input$new_park,
+      population_status = "Active",
+      notch = input$new_notch,
+      location = NA_character_,
+      stringsAsFactors = FALSE
+    )
+    
+    animal_data(bind_rows(data, new_record))
+    
+    entry_success(TRUE)
+    entry_message("Animal successfully added to the registry.")
+    
+    showNotification(
+      "Animal added to the registry.",
+      type = "message"
+    )
+    
+    updateTextInput(session, "new_animal_id", value = "")
+  })
+  
+  # ==========================================================
+  # 18. DELETE ANIMALS
+  # ==========================================================
+  
+  output$registry_table <- renderDT({
+    
+    datatable(
+      filtered_animals(),
+      selection = "multiple",
+      options = list(pageLength = 10, scrollX = TRUE),
+      filter = "top"
+    )
+  })
+  
+  observeEvent(input$delete_animals, {
+    
+    selected <- input$registry_table_rows_selected
+    displayed <- filtered_animals()
+    
+    if (length(selected) == 0) {
+      showNotification(
+        "Select at least one animal to delete.",
+        type = "warning"
+      )
+      return()
+    }
+    
+    selected_ids <- displayed$animal_id[selected]
+    
+    updated <- animal_data() |>
+      filter(!animal_id %in% selected_ids)
+    
+    animal_data(updated)
+    
+    showNotification(
+      paste(length(selected_ids), "animal record(s) deleted."),
+      type = "message"
+    )
+  })
+  
+  output$download_registry <- downloadHandler(
+    
+    filename = function() {
+      paste0("Wildlife_Animal_Registry_", Sys.Date(), ".csv")
+    },
+    
+    content = function(file) {
+      write.csv(filtered_animals(), file, row.names = FALSE)
+    }
+  )
+  
+  # ==========================================================
+  # 19. POPULATION VIABILITY
+  # ==========================================================
+  
+  output$viability_content <- renderUI({
+    
+    div(
+      class = "content-card",
+      
+      h4("Population Viability Analysis", class = "section-title"),
+      
+      p(
+        "This section provides a simplified deterministic population",
+        "projection using the recorded demographic events."
+      ),
+      
+      sliderInput(
+        "projection_years",
+        "Projection Period (Years)",
+        min = 1,
+        max = 30,
+        value = 10
+      ),
+      
+      plotOutput("viability_plot", height = "350px"),
+      
+      DTOutput("viability_table"),
+      
+      br(),
+      
+      p(
+        class = "help-text",
+        "This is a simplified trend projection, not a formal stochastic PVA."
+      )
+    )
+  })
+  
+  population_projection <- reactive({
+    
+    animals <- filtered_animals()
+    events <- filtered_events()
+    
+    if (nrow(animals) == 0) return(data.frame())
+    
+    current_population <- nrow(animals)
+    
+    annual_net_change <- 0
+    
+    if (nrow(events) > 0) {
+      
+      events <- events |>
+        mutate(
+          event_type = tolower(event_type),
+          immigration_type = tolower(immigration_type),
+          direction = case_when(
+            str_detect(event_type, "birth|recruit") ~ 1,
+            str_detect(event_type, "immigration") ~ 1,
+            str_detect(event_type, "mortality|death") ~ -1,
+            str_detect(event_type, "emigration") ~ -1,
+            str_detect(event_type, "harvest") ~ -1,
+            TRUE ~ 0
+          )
+        )
+      
+      total_change <- sum(
+        events$count * events$direction,
+        na.rm = TRUE
+      )
+      
+      dated_events <- events |> filter(!is.na(date))
+      
+      years_observed <- if (nrow(dated_events) > 0) {
+        max(1, length(unique(year(dated_events$date))))
+      } else {
+        1
+      }
+      
+      annual_net_change <- total_change / years_observed
+    }
+    
+    projection_period <- input$projection_years
+    
+    if (is.null(projection_period)) {
+      projection_period <- 10
+    }
+    
+    years <- 0:projection_period
+    
+    projected <- current_population +
+      annual_net_change * years
+    
+    projected[projected < 0] <- 0
+    
+    data.frame(
+      Year = years,
+      Projected_Population = round(projected)
+    )
+  })
+  
+  output$viability_plot <- renderPlot({
+    
+    data <- population_projection()
+    
+    validate(need(
+      nrow(data) > 0,
+      "Upload animal registry data first."
+    ))
     
     ggplot(
       data,
-      aes(
-        x = Year,
-        y = Population
-      )
+      aes(x = Year, y = Projected_Population)
     ) +
       geom_line(
-        linewidth = 1.2,
-        colour = "#397D54"
+        color = "#397D54",
+        linewidth = 1.2
       ) +
       geom_point(
-        size = 2,
-        colour = "#397D54"
+        color = "#397D54",
+        size = 2
       ) +
       labs(
-        x = "Year",
+        x = "Years from Present",
         y = "Projected Population"
       ) +
       theme_minimal()
   })
   
-  
-  output$growth_initial <- renderValueBox({
-    
-    valueBox(
-      round(growth_results()$Population[1]),
-      "Starting Population",
-      icon = icon("users"),
-      color = "blue"
-    )
-  })
-  
-  
-  output$growth_final <- renderValueBox({
-    
-    data <- growth_results()
-    
-    valueBox(
-      round(tail(data$Population, 1)),
-      "Projected Final Population",
-      icon = icon("paw"),
-      color = "green"
-    )
-  })
-  
-  
-  output$growth_change <- renderValueBox({
-    
-    data <- growth_results()
-    
-    change <- tail(data$Population, 1) -
-      data$Population[1]
-    
-    valueBox(
-      round(change, 1),
-      "Projected Population Change",
-      icon = icon("line-chart"),
-      color = ifelse(change >= 0, "green", "red")
-    )
-  })
-  
-  
-  output$growth_table <- renderDT({
-    
-    datatable(
-      growth_results(),
-      options = list(
-        pageLength = 15,
-        scrollX = TRUE
-      ),
-      rownames = FALSE
-    )
-  })
-  
-  
-  # =======================================================
-  # 10. POPULATION VIABILITY
-  # =======================================================
-  
-  viability_output <- reactiveVal(NULL)
-  
-  
-  observeEvent(input$run_viability, {
-    
-    data <- active_animals()
-    
-    initial_population <- nrow(data)
-    
-    female_adults <- sum(
-      data$Sex == "Female" &
-        data$Age_Class == "Adult",
-      na.rm = TRUE
-    )
-    
-    female_proportion <- if (initial_population > 0) {
-      female_adults / initial_population
-    } else {
-      0
-    }
-    
-    simulations <- 200
-    
-    years <- input$viability_years
-    
-    simulation_matrix <- matrix(
-      0,
-      nrow = simulations,
-      ncol = years + 1
-    )
-    
-    simulation_matrix[, 1] <- initial_population
-    
-    for (sim in seq_len(simulations)) {
-      
-      population <- initial_population
-      
-      for (year in seq_len(years)) {
-        
-        survivors <- rbinom(
-          1,
-          size = max(0, round(population)),
-          prob = input$viability_survival
-        )
-        
-        adult_females <- survivors *
-          female_proportion
-        
-        births <- rpois(
-          1,
-          lambda = max(
-            0,
-            adult_females * input$viability_fecundity
-          )
-        )
-        
-        population <- max(
-          0,
-          survivors +
-            births +
-            input$viability_immigration -
-            input$viability_emigration
-        )
-        
-        simulation_matrix[sim, year + 1] <- population
-      }
-    }
-    
-    result <- data.frame(
-      
-      Year = 0:years,
-      
-      Mean = apply(
-        simulation_matrix,
-        2,
-        mean
-      ),
-      
-      Lower_5 = apply(
-        simulation_matrix,
-        2,
-        quantile,
-        probs = 0.05
-      ),
-      
-      Upper_95 = apply(
-        simulation_matrix,
-        2,
-        quantile,
-        probs = 0.95
-      )
-    )
-    
-    final_population <- simulation_matrix[, years + 1]
-    
-    risk <- mean(
-      final_population <
-        input$viability_threshold
-    ) * 100
-    
-    viability_output(
-      
-      list(
-        results = result,
-        risk = risk,
-        final_population = mean(final_population),
-        simulations = simulations
-      )
-    )
-    
-  })
-  
-  
-  output$viability_risk <- renderValueBox({
-    
-    result <- viability_output()
-    
-    if (is.null(result)) {
-      
-      return(
-        valueBox(
-          "Not run",
-          "Threshold Risk",
-          icon = icon("warning"),
-          color = "yellow"
-        )
-      )
-    }
-    
-    valueBox(
-      paste0(round(result$risk, 1), "%"),
-      "Simulations Below Threshold",
-      icon = icon("exclamation-triangle"),
-      color = "red"
-    )
-  })
-  
-  
-  output$viability_final <- renderValueBox({
-    
-    result <- viability_output()
-    
-    if (is.null(result)) {
-      
-      return(
-        valueBox(
-          "Not run",
-          "Mean Final Population",
-          icon = icon("paw"),
-          color = "blue"
-        )
-      )
-    }
-    
-    valueBox(
-      round(result$final_population, 1),
-      "Mean Final Population",
-      icon = icon("paw"),
-      color = "green"
-    )
-  })
-  
-  
-  output$viability_plot <- renderPlot({
-    
-    result <- viability_output()
-    
-    validate(
-      need(
-        !is.null(result),
-        "Select your parameters and run the simulation."
-      )
-    )
-    
-    ggplot(
-      result$results,
-      aes(
-        x = Year,
-        y = Mean
-      )
-    ) +
-      geom_ribbon(
-        aes(
-          ymin = Lower_5,
-          ymax = Upper_95
-        ),
-        fill = "#91B96E",
-        alpha = 0.25
-      ) +
-      geom_line(
-        colour = "#397D54",
-        linewidth = 1.2
-      ) +
-      labs(
-        x = "Year",
-        y = "Population"
-      ) +
-      theme_minimal()
-  })
-  
-  
   output$viability_table <- renderDT({
     
-    result <- viability_output()
-    
-    validate(
-      need(
-        !is.null(result),
-        "No simulation results available."
-      )
-    )
+    data <- population_projection()
     
     datatable(
-      result$results,
-      options = list(
-        pageLength = 15,
-        scrollX = TRUE
-      ),
-      rownames = FALSE
+      data,
+      options = list(pageLength = 10)
     )
   })
   
+  # ==========================================================
+  # 20. HARVEST ANALYSIS
+  # ==========================================================
   
-  # =======================================================
-  # 11. HARVEST ANALYSIS
-  # =======================================================
+  output$harvest_content <- renderUI({
+    
+    div(
+      class = "content-card",
+      
+      h4("Population Harvest Analysis", class = "section-title"),
+      
+      p(
+        "Review recorded harvest events and compare them with",
+        "the registered population size."
+      ),
+      
+      fluidRow(
+        column(
+          4,
+          div(
+            class = "metric-card",
+            div(class = "metric-label", "Registered Population"),
+            div(
+              class = "metric-value",
+              textOutput("harvest_population", inline = TRUE)
+            )
+          )
+        ),
+        
+        column(
+          4,
+          div(
+            class = "metric-card",
+            div(class = "metric-label", "Recorded Harvest"),
+            div(
+              class = "metric-value",
+              textOutput("harvest_total", inline = TRUE)
+            )
+          )
+        ),
+        
+        column(
+          4,
+          div(
+            class = "metric-card",
+            div(class = "metric-label", "Harvest as % of Population"),
+            div(
+              class = "metric-value",
+              textOutput("harvest_rate", inline = TRUE)
+            )
+          )
+        )
+      ),
+      
+      plotOutput("harvest_plot", height = "300px"),
+      
+      DTOutput("harvest_table"),
+      
+      br(),
+      
+      p(
+        class = "help-text",
+        "This percentage is descriptive only. It is not a sustainable",
+        "harvest quota or management recommendation."
+      )
+    )
+  })
   
-  harvest_output <- eventReactive(
-    input$run_harvest,
-    {
-      
-      data <- active_animals()
-      
-      initial_population <- nrow(data)
-      
-      female_adults <- sum(
-        data$Sex == "Female" &
-          data$Age_Class == "Adult",
-        na.rm = TRUE
-      )
-      
-      male_adults <- sum(
-        data$Sex == "Male" &
-          data$Age_Class == "Adult",
-        na.rm = TRUE
-      )
-      
-      female_proportion <- if (initial_population > 0) {
-        female_adults / initial_population
-      } else {
-        0
-      }
-      
-      survival <- input$growth_survival
-      
-      fecundity <- input$growth_fecundity
-      
-      years <- input$harvest_years
-      
-      no_harvest <- project_population(
-        
-        initial_population,
-        years,
-        survival,
-        fecundity,
-        input$growth_immigration,
-        input$growth_emigration,
-        0,
-        female_proportion
-      )
-      
-      proposed_harvest <- project_population(
-        
-        initial_population,
-        years,
-        survival,
-        fecundity,
-        input$growth_immigration,
-        input$growth_emigration,
-        input$harvest_males +
-          input$harvest_females,
-        female_proportion
-      )
-      
-      comparison <- data.frame(
-        
-        Year = 0:years,
-        
-        No_Harvest = no_harvest$Population,
-        
-        Proposed_Harvest = proposed_harvest$Population
-      )
-      
-      list(
-        
-        comparison = comparison,
-        
-        male_adults = male_adults,
-        
-        female_adults = female_adults
-      )
-    }
-  )
+  harvest_events <- reactive({
+    
+    filtered_events() |>
+      filter(str_detect(tolower(event_type), "harvest"))
+  })
   
+  output$harvest_population <- renderText({
+    nrow(filtered_animals())
+  })
+  
+  output$harvest_total <- renderText({
+    
+    data <- harvest_events()
+    
+    if (nrow(data) == 0) return(0)
+    
+    sum(data$count, na.rm = TRUE)
+  })
+  
+  output$harvest_rate <- renderText({
+    
+    population <- nrow(filtered_animals())
+    harvest <- sum(harvest_events()$count, na.rm = TRUE)
+    
+    if (population == 0) return("N/A")
+    
+    paste0(round((harvest / population) * 100, 2), "%")
+  })
   
   output$harvest_plot <- renderPlot({
     
-    result <- harvest_output()
+    data <- harvest_events() |>
+      filter(!is.na(date))
     
-    validate(
-      need(
-        !is.null(result),
-        "Set the harvest parameters and run the scenario."
-      )
-    )
+    validate(need(
+      nrow(data) > 0,
+      "No dated harvest records available."
+    ))
     
-    comparison <- result$comparison
-    
-    plot_data <- comparison %>%
-      pivot_longer(
-        cols = c(
-          No_Harvest,
-          Proposed_Harvest
-        ),
-        names_to = "Scenario",
-        values_to = "Population"
+    annual <- data |>
+      mutate(year = lubridate::year(date)) |>
+      group_by(year) |>
+      summarise(
+        harvested = sum(count, na.rm = TRUE),
+        .groups = "drop"
       )
     
-    ggplot(
-      plot_data,
-      aes(
-        x = Year,
-        y = Population,
-        colour = Scenario
-      )
-    ) +
-      geom_line(linewidth = 1.2) +
-      geom_point(size = 2) +
+    ggplot(annual, aes(x = year, y = harvested)) +
+      geom_col(fill = "#397D54") +
       labs(
         x = "Year",
-        y = "Projected Population",
-        colour = "Scenario"
+        y = "Number Harvested"
       ) +
       theme_minimal()
   })
   
-  
   output$harvest_table <- renderDT({
     
-    result <- harvest_output()
+    data <- harvest_events()
     
-    validate(
-      need(
-        !is.null(result),
-        "No harvest results available."
+    if (nrow(data) == 0) {
+      return(datatable(
+        data.frame(Message = "No harvest records available.")
+      ))
+    }
+    
+    datatable(
+      data,
+      options = list(pageLength = 10, scrollX = TRUE)
+    )
+  })
+  
+  # ==========================================================
+  # 21. POPULATION GROWTH
+  # ==========================================================
+  
+  output$growth_content <- renderUI({
+    
+    div(
+      class = "content-card",
+      
+      h4("Population Growth Analysis", class = "section-title"),
+      
+      p(
+        "Explore recruitment, mortality, immigration and emigration",
+        "to understand recorded population change."
+      ),
+      
+      plotOutput("growth_plot", height = "350px"),
+      
+      DTOutput("growth_table"),
+      
+      br(),
+      
+      h5("Population Change Components"),
+      
+      DTOutput("growth_components")
+    )
+  })
+  
+  growth_summary <- reactive({
+    
+    events <- filtered_events()
+    
+    if (nrow(events) == 0) return(data.frame())
+    
+    events |>
+      mutate(
+        event_type = tolower(event_type),
+        immigration_type = tolower(immigration_type),
+        
+        category = case_when(
+          str_detect(event_type, "birth|recruit") ~ "Recruitment",
+          
+          str_detect(event_type, "immigration") &
+            str_detect(immigration_type, "natural") ~
+            "Natural Immigration",
+          
+          str_detect(event_type, "immigration") &
+            str_detect(immigration_type, "artificial") ~
+            "Artificial Immigration",
+          
+          str_detect(event_type, "immigration") ~
+            "Immigration",
+          
+          str_detect(event_type, "mortality|death") ~
+            "Mortality",
+          
+          str_detect(event_type, "emigration") ~
+            "Emigration",
+          
+          str_detect(event_type, "harvest") ~
+            "Harvest",
+          
+          TRUE ~ "Other"
+        ),
+        
+        direction = case_when(
+          category %in% c(
+            "Recruitment",
+            "Natural Immigration",
+            "Artificial Immigration",
+            "Immigration"
+          ) ~ 1,
+          
+          category %in% c(
+            "Mortality",
+            "Emigration",
+            "Harvest"
+          ) ~ -1,
+          
+          TRUE ~ 0
+        )
+      ) |>
+      group_by(category) |>
+      summarise(
+        Total = sum(count, na.rm = TRUE),
+        Net_Contribution = sum(count * direction, na.rm = TRUE),
+        .groups = "drop"
       )
+  })
+  
+  output$growth_plot <- renderPlot({
+    
+    data <- growth_summary()
+    
+    validate(need(
+      nrow(data) > 0,
+      "No demographic event records available."
+    ))
+    
+    ggplot(
+      data,
+      aes(
+        x = reorder(category, Total),
+        y = Total
+      )
+    ) +
+      geom_col(fill = "#397D54") +
+      coord_flip() +
+      labs(
+        x = "Demographic Component",
+        y = "Recorded Number of Events"
+      ) +
+      theme_minimal()
+  })
+  
+  output$growth_table <- renderDT({
+    
+    data <- growth_summary()
+    
+    if (nrow(data) == 0) {
+      return(datatable(
+        data.frame(Message = "No demographic events available.")
+      ))
+    }
+    
+    datatable(
+      data,
+      options = list(pageLength = 10)
+    )
+  })
+  
+  output$growth_components <- renderDT({
+    
+    data <- growth_summary()
+    
+    if (nrow(data) == 0) {
+      return(datatable(
+        data.frame(Message = "No demographic events available.")
+      ))
+    }
+    
+    datatable(
+      data |>
+        select(category, Total, Net_Contribution),
+      colnames = c(
+        "Demographic Component",
+        "Recorded Total",
+        "Net Population Contribution"
+      ),
+      options = list(dom = "t")
+    )
+  })
+  
+  # ==========================================================
+  # 22. GLOSSARY
+  # ==========================================================
+  
+  output$glossary_content <- renderUI({
+    
+    div(
+      class = "content-card",
+      
+      h4("Wildlife Demographic Glossary", class = "section-title"),
+      
+      DTOutput("glossary_table")
+    )
+  })
+  
+  output$glossary_table <- renderDT({
+    
+    glossary <- data.frame(
+      
+      Term = c(
+        "Population",
+        "Recruitment",
+        "Mortality",
+        "Natural Immigration",
+        "Artificial Immigration",
+        "Emigration",
+        "Population Growth",
+        "Population Viability",
+        "Harvest",
+        "Age Structure",
+        "Group Size",
+        "Density Dependence"
+      ),
+      
+      Definition = c(
+        "The number of individuals of a species in a defined area.",
+        "The addition of new individuals through births or recruitment.",
+        "The number of individuals that die within the population.",
+        "Individuals entering a population through natural movement.",
+        "Individuals introduced into a population through management or translocation.",
+        "Individuals leaving a population.",
+        "The change in population size over a defined period.",
+        "The likelihood that a population can persist over time.",
+        "The removal of animals through an authorised management process.",
+        "The distribution of individuals among different age classes.",
+        "The number of individuals recorded within a social or ecological group.",
+        "Population processes that change as population density changes."
+      ),
+      
+      stringsAsFactors = FALSE
     )
     
     datatable(
-      result$comparison,
+      glossary,
       options = list(
-        pageLength = 15,
+        pageLength = 12,
+        searching = TRUE,
         scrollX = TRUE
       ),
       rownames = FALSE
     )
-  })
-  
-  
-  # =======================================================
-  # 12. DATA MANAGEMENT
-  # =======================================================
-  
-  output$animal_records <- renderValueBox({
-    
-    valueBox(
-      nrow(workbook_data()$animals),
-      "Animal Records",
-      icon = icon("paw"),
-      color = "green"
-    )
-  })
-  
-  
-  output$recruitment_records <- renderValueBox({
-    
-    valueBox(
-      nrow(workbook_data()$recruitment),
-      "Recruitment Records",
-      icon = icon("child"),
-      color = "blue"
-    )
-  })
-  
-  
-  output$mortality_records <- renderValueBox({
-    
-    valueBox(
-      nrow(workbook_data()$mortality),
-      "Mortality Records",
-      icon = icon("heartbeat"),
-      color = "red"
-    )
-  })
-  
-  
-  output$movement_records <- renderValueBox({
-    
-    valueBox(
-      nrow(workbook_data()$immigration) +
-        nrow(workbook_data()$emigration),
-      "Movement Records",
-      icon = icon("exchange"),
-      color = "purple"
-    )
-  })
-  
-  
-  output$animal_table <- renderDT({
-    
-    datatable(
-      filtered_animals(),
-      options = list(
-        pageLength = 15,
-        scrollX = TRUE
-      ),
-      rownames = FALSE
-    )
-  })
-  
-  
-  output$census_table <- renderDT({
-    
-    datatable(
-      census_data(),
-      options = list(
-        pageLength = 10,
-        scrollX = TRUE
-      ),
-      rownames = FALSE
-    )
-  })
-  
-  
-  output$workbook_information <- renderPrint({
-    
-    data <- workbook_data()
-    
-    cat("WILDLIFE POPULATION MANAGEMENT SYSTEM\n")
-    cat("--------------------------------------\n\n")
-    
-    cat("Worksheets detected:\n")
-    
-    print(data$sheets)
-    
-    cat("\nAnimal register worksheets:\n")
-    
-    print(data$animal_sheets)
-    
-    cat("\nAnimal records:", nrow(data$animals), "\n")
-    
-    cat("Recruitment records:", nrow(data$recruitment), "\n")
-    
-    cat("Mortality records:", nrow(data$mortality), "\n")
-    
-    cat("Immigration records:", nrow(data$immigration), "\n")
-    
-    cat("Emigration records:", nrow(data$emigration), "\n")
-    
-    cat("Population census records:", nrow(data$census), "\n")
   })
   
 }
