@@ -1,580 +1,231 @@
-
-# =========================================================
-# WILDLIFE POPULATION MANAGEMENT SYSTEM
-# USER INTERFACE
-# =========================================================
-
 library(shiny)
-library(shinydashboard)
 library(DT)
+library(ggplot2)
 
-ui <- dashboardPage(
+ui <- fluidPage(
   
-  skin = "green",
-  
-  dashboardHeader(
-    title = "Wildlife Population Management System",
-    titleWidth = 330
+  tags$head(
+    tags$style(HTML("
+      body {
+        background-color: #f4f7f4;
+        font-family: Arial, sans-serif;
+      }
+
+      .main-title {
+        color: #397D54;
+        font-weight: bold;
+        text-align: right;
+        margin: 15px 25px 25px 0;
+      }
+
+      .navigation-panel {
+        background: white;
+        padding: 18px;
+        border-radius: 10px;
+        border: 1px solid #dce5dc;
+        margin-bottom: 18px;
+      }
+
+      .mode-button {
+        width: 100%;
+        margin-bottom: 10px;
+        text-align: left;
+        font-weight: bold;
+        border-radius: 7px;
+        padding: 12px;
+      }
+
+      .mode-button-active {
+        background-color: #397D54 !important;
+        color: white !important;
+        border-color: #397D54 !important;
+      }
+
+      .mode-button-inactive {
+        background-color: #edf3ed !important;
+        color: #397D54 !important;
+        border-color: #dce5dc !important;
+      }
+
+      .filter-heading {
+        color: #397D54;
+        font-weight: bold;
+        margin-top: 20px;
+        margin-bottom: 12px;
+      }
+
+      .top-navigation {
+        background: white;
+        padding: 12px;
+        border: 1px solid #dce5dc;
+        border-radius: 10px;
+        margin-bottom: 20px;
+      }
+
+      .nav-tabs > li > a {
+        color: #397D54 !important;
+        font-weight: bold;
+        border-radius: 6px 6px 0 0;
+      }
+
+      .nav-tabs > li.active > a,
+      .nav-tabs > li.active > a:hover {
+        color: white !important;
+        background-color: #397D54 !important;
+        border-color: #397D54 !important;
+      }
+
+      .content-card {
+        background: white;
+        padding: 18px;
+        border: 1px solid #dce5dc;
+        border-radius: 10px;
+        margin-bottom: 18px;
+      }
+
+      .section-title {
+        color: #397D54;
+        font-weight: bold;
+        margin-top: 5px;
+        margin-bottom: 18px;
+      }
+
+      .metric-card {
+        background: white;
+        border: 1px solid #dce5dc;
+        border-left: 5px solid #397D54;
+        border-radius: 8px;
+        padding: 15px;
+        margin-bottom: 15px;
+        min-height: 100px;
+      }
+
+      .metric-label {
+        color: #68776b;
+        font-size: 13px;
+      }
+
+      .metric-value {
+        color: #397D54;
+        font-size: 25px;
+        font-weight: bold;
+      }
+
+      .btn-success {
+        background-color: #397D54;
+        border-color: #397D54;
+      }
+
+      .btn-success:hover {
+        background-color: #2d6342;
+        border-color: #2d6342;
+      }
+
+      .help-text {
+        color: #68776b;
+        font-size: 12px;
+      }
+
+      .shiny-output-error {
+        color: #a94442;
+      }
+    "))
   ),
   
-  dashboardSidebar(
-    width = 260,
-    
-    sidebarMenu(
-      id = "main_tabs",
-      
-      menuItem("Population Overview",
-               tabName = "overview",
-               icon = icon("dashboard")),
-      
-      menuItem("Demographic Dynamics",
-               tabName = "dynamics",
-               icon = icon("exchange")),
-      
-      menuItem("Population Growth",
-               tabName = "growth",
-               icon = icon("line-chart")),
-      
-      menuItem("Population Viability",
-               tabName = "viability",
-               icon = icon("heartbeat")),
-      
-      menuItem("Harvest Analysis",
-               tabName = "harvest",
-               icon = icon("balance-scale")),
-      
-      menuItem("Data Management",
-               tabName = "data",
-               icon = icon("database"))
-    ),
-    
-    hr(),
-    
-    h4("Data Upload", style = "padding-left: 15px;"),
-    
-    fileInput(
-      "population_file",
-      "Upload Excel Workbook",
-      accept = c(".xlsx", ".xls")
-    ),
-    
-    uiOutput("upload_status"),
-    
-    hr(),
-    
-    h4("Population Filters", style = "padding-left: 15px;"),
-    
-    selectInput(
-      "species_filter",
-      "Species",
-      choices = c("All Species"),
-      selected = "All Species"
-    ),
-    
-    selectInput(
-      "sex_filter",
-      "Sex",
-      choices = c("All", "Male", "Female", "Unknown"),
-      selected = "All"
-    ),
-    
-    selectInput(
-      "age_filter",
-      "Age Class",
-      choices = c(
-        "All",
-        "Calf",
-        "Juvenile",
-        "Subadult",
-        "Adult",
-        "Unknown"
-      ),
-      selected = "All"
+  fluidRow(
+    column(
+      width = 12,
+      h2(
+        "Wildlife Population Demographic Decision-Support System",
+        class = "main-title"
+      )
     )
   ),
   
-  dashboardBody(
+  fluidRow(
     
-    tags$head(
-      tags$style(HTML("
-        .content-wrapper, .right-side {
-          background-color: #f5f7f5;
-        }
-
-        .main-header .logo {
-          font-weight: bold;
-          font-size: 17px;
-        }
-
-        .main-sidebar {
-          background-color: #203b2b;
-        }
-
-        .skin-green .sidebar-menu > li.active > a {
-          border-left-color: #91b96e;
-          background-color: #315a40;
-        }
-
-        .box {
-          border-top: 3px solid #397D54;
-          border-radius: 6px;
-          box-shadow: 0 2px 5px rgba(0,0,0,0.06);
-        }
-
-        .box-title {
-          color: #315a40;
-          font-weight: bold;
-        }
-
-        .section-heading {
-          color: #315a40;
-          font-weight: bold;
-          margin-top: 5px;
-          margin-bottom: 15px;
-        }
-
-        .small-box {
-          border-radius: 6px;
-        }
-
-        .dataTables_wrapper {
-          overflow-x: auto;
-        }
-      "))
-    ),
-    
-    tabItems(
+    # LEFT NAVIGATION AND SHARED FILTERS
+    column(
+      width = 3,
       
-      # ===================================================
-      # 1. POPULATION OVERVIEW
-      # ===================================================
-      
-      tabItem(
-        tabName = "overview",
+      div(
+        class = "navigation-panel",
         
-        h2("Population Overview",
-           class = "section-heading"),
+        h4("NAVIGATION", class = "filter-heading"),
         
-        fluidRow(
-          valueBoxOutput("total_population", width = 3),
-          valueBoxOutput("male_population", width = 3),
-          valueBoxOutput("female_population", width = 3),
-          valueBoxOutput("species_count", width = 3)
+        actionButton(
+          "individual_mode",
+          "Individual Registry",
+          icon = icon("paw"),
+          class = "mode-button mode-button-active"
         ),
         
-        fluidRow(
-          box(
-            title = "Population by Species",
-            width = 6,
-            status = NULL,
-            plotOutput("species_plot", height = 300)
-          ),
-          
-          box(
-            title = "Population by Sex",
-            width = 6,
-            status = NULL,
-            plotOutput("sex_plot", height = 300)
-          )
+        actionButton(
+          "population_mode",
+          "Population Analyses",
+          icon = icon("chart-line"),
+          class = "mode-button mode-button-inactive"
         ),
         
-        fluidRow(
-          box(
-            title = "Population by Age Class",
-            width = 6,
-            status = NULL,
-            plotOutput("age_class_plot", height = 300)
-          ),
-          
-          box(
-            title = "Population by Age Category",
-            width = 6,
-            status = NULL,
-            plotOutput("age_category_plot", height = 300)
-          )
+        tags$hr(),
+        
+        h4("SHARED FILTERS", class = "filter-heading"),
+        
+        selectInput(
+          "park_filter",
+          "Park / Management Area",
+          choices = "All Parks",
+          selected = "All Parks"
         ),
         
-        fluidRow(
-          box(
-            title = "Population Summary",
-            width = 12,
-            DTOutput("population_summary")
-          )
-        )
-      ),
-      
-      # ===================================================
-      # 2. DEMOGRAPHIC DYNAMICS
-      # ===================================================
-      
-      tabItem(
-        tabName = "dynamics",
+        selectInput(
+          "species_filter",
+          "Species",
+          choices = "All Species",
+          selected = "All Species"
+        ),
         
-        h2("Demographic Dynamics",
-           class = "section-heading"),
+        selectInput(
+          "sex_filter",
+          "Sex",
+          choices = "All",
+          selected = "All"
+        ),
+        
+        selectInput(
+          "age_class_filter",
+          "Age Class",
+          choices = "All",
+          selected = "All"
+        ),
+        
+        actionButton(
+          "reset_filters",
+          "Reset Filters",
+          icon = icon("refresh"),
+          class = "btn-default btn-sm"
+        ),
+        
+        tags$hr(),
+        
+        h4("DATA STATUS", class = "filter-heading"),
+        
+        textOutput("data_status"),
+        
+        br(),
         
         p(
-          "Monitor the events that cause wildlife populations to increase or decrease."
-        ),
-        
-        fluidRow(
-          valueBoxOutput("birth_count", width = 3),
-          valueBoxOutput("mortality_count", width = 3),
-          valueBoxOutput("immigration_count", width = 3),
-          valueBoxOutput("emigration_count", width = 3)
-        ),
-        
-        fluidRow(
-          box(
-            title = "Recruitment Records",
-            width = 6,
-            status = NULL,
-            DTOutput("recruitment_table")
-          ),
-          
-          box(
-            title = "Mortality Records",
-            width = 6,
-            status = NULL,
-            DTOutput("mortality_table")
-          )
-        ),
-        
-        fluidRow(
-          box(
-            title = "Immigration Records",
-            width = 6,
-            status = NULL,
-            DTOutput("immigration_table")
-          ),
-          
-          box(
-            title = "Emigration Records",
-            width = 6,
-            status = NULL,
-            DTOutput("emigration_table")
-          )
-        ),
-        
-        fluidRow(
-          box(
-            title = "Demographic Events Over Time",
-            width = 12,
-            status = NULL,
-            plotOutput("demographic_trend", height = 350)
-          )
-        ),
-        
-        fluidRow(
-          box(
-            title = "Population Balance",
-            width = 12,
-            status = NULL,
-            DTOutput("population_balance")
-          )
-        )
-      ),
-      
-      # ===================================================
-      # 3. POPULATION GROWTH
-      # ===================================================
-      
-      tabItem(
-        tabName = "growth",
-        
-        h2("Population Growth",
-           class = "section-heading"),
-        
-        fluidRow(
-          box(
-            title = "Projection Parameters",
-            width = 4,
-            status = NULL,
-            
-            numericInput(
-              "growth_years",
-              "Projection Period (years)",
-              value = 10,
-              min = 1,
-              max = 50
-            ),
-            
-            sliderInput(
-              "growth_survival",
-              "Annual Survival Rate",
-              min = 0.01,
-              max = 1,
-              value = 0.90,
-              step = 0.01
-            ),
-            
-            numericInput(
-              "growth_fecundity",
-              "Births per Adult Female per Year",
-              value = 0.5,
-              min = 0,
-              max = 5,
-              step = 0.05
-            ),
-            
-            numericInput(
-              "growth_immigration",
-              "Annual Immigration (animals)",
-              value = 0,
-              min = 0,
-              step = 1
-            ),
-            
-            numericInput(
-              "growth_emigration",
-              "Annual Emigration (animals)",
-              value = 0,
-              min = 0,
-              step = 1
-            ),
-            
-            numericInput(
-              "growth_harvest",
-              "Annual Harvest / Removals",
-              value = 0,
-              min = 0,
-              step = 1
-            ),
-            
-            helpText(
-              "These are scenario assumptions, not automatically estimated rates."
-            )
-          ),
-          
-          box(
-            title = "Projected Population",
-            width = 8,
-            status = NULL,
-            plotOutput("growth_plot", height = 350)
-          )
-        ),
-        
-        fluidRow(
-          valueBoxOutput("growth_initial", width = 4),
-          valueBoxOutput("growth_final", width = 4),
-          valueBoxOutput("growth_change", width = 4)
-        ),
-        
-        fluidRow(
-          box(
-            title = "Projection Results",
-            width = 12,
-            DTOutput("growth_table")
-          )
-        )
-      ),
-      
-      # ===================================================
-      # 4. POPULATION VIABILITY
-      # ===================================================
-      
-      tabItem(
-        tabName = "viability",
-        
-        h2("Population Viability",
-           class = "section-heading"),
-        
-        fluidRow(
-          box(
-            title = "Simulation Parameters",
-            width = 4,
-            status = NULL,
-            
-            numericInput(
-              "viability_years",
-              "Simulation Period (years)",
-              value = 20,
-              min = 1,
-              max = 50
-            ),
-            
-            sliderInput(
-              "viability_survival",
-              "Annual Survival Rate",
-              min = 0.01,
-              max = 1,
-              value = 0.90,
-              step = 0.01
-            ),
-            
-            numericInput(
-              "viability_fecundity",
-              "Births per Adult Female per Year",
-              value = 0.5,
-              min = 0,
-              max = 5,
-              step = 0.05
-            ),
-            
-            numericInput(
-              "viability_immigration",
-              "Annual Immigration",
-              value = 0,
-              min = 0,
-              step = 1
-            ),
-            
-            numericInput(
-              "viability_emigration",
-              "Annual Emigration",
-              value = 0,
-              min = 0,
-              step = 1
-            ),
-            
-            numericInput(
-              "viability_threshold",
-              "Management Threshold",
-              value = 10,
-              min = 0,
-              step = 1
-            ),
-            
-            actionButton(
-              "run_viability",
-              "Run Viability Simulation",
-              icon = icon("play"),
-              class = "btn-success"
-            )
-          ),
-          
-          box(
-            title = "Population Viability Results",
-            width = 8,
-            status = NULL,
-            
-            valueBoxOutput("viability_risk", width = 6),
-            valueBoxOutput("viability_final", width = 6),
-            
-            plotOutput("viability_plot", height = 300)
-          )
-        ),
-        
-        fluidRow(
-          box(
-            title = "Simulation Results",
-            width = 12,
-            DTOutput("viability_table")
-          )
-        )
-      ),
-      
-      # ===================================================
-      # 5. HARVEST ANALYSIS
-      # ===================================================
-      
-      tabItem(
-        tabName = "harvest",
-        
-        h2("Harvest and Off-take Analysis",
-           class = "section-heading"),
-        
-        fluidRow(
-          box(
-            title = "Harvest Scenario",
-            width = 4,
-            status = NULL,
-            
-            numericInput(
-              "harvest_males",
-              "Proposed Adult Male Removals per Year",
-              value = 0,
-              min = 0
-            ),
-            
-            numericInput(
-              "harvest_females",
-              "Proposed Adult Female Removals per Year",
-              value = 0,
-              min = 0
-            ),
-            
-            numericInput(
-              "harvest_years",
-              "Assessment Period (years)",
-              value = 10,
-              min = 1,
-              max = 50
-            ),
-            
-            actionButton(
-              "run_harvest",
-              "Run Harvest Scenario",
-              icon = icon("play"),
-              class = "btn-success"
-            ),
-            
-            helpText(
-              "This is a scenario comparison, not a sustainable harvest quota recommendation."
-            )
-          ),
-          
-          box(
-            title = "Harvest Scenario Comparison",
-            width = 8,
-            status = NULL,
-            plotOutput("harvest_plot", height = 350)
-          )
-        ),
-        
-        fluidRow(
-          box(
-            title = "Harvest Scenario Results",
-            width = 12,
-            DTOutput("harvest_table")
-          )
-        )
-      ),
-      
-      # ===================================================
-      # 6. DATA MANAGEMENT
-      # ===================================================
-      
-      tabItem(
-        tabName = "data",
-        
-        h2("Data Management",
-           class = "section-heading"),
-        
-        fluidRow(
-          valueBoxOutput("animal_records", width = 3),
-          valueBoxOutput("recruitment_records", width = 3),
-          valueBoxOutput("mortality_records", width = 3),
-          valueBoxOutput("movement_records", width = 3)
-        ),
-        
-        fluidRow(
-          box(
-            title = "Animal Register",
-            width = 12,
-            status = NULL,
-            DTOutput("animal_table")
-          )
-        ),
-        
-        fluidRow(
-          box(
-            title = "Population Census",
-            width = 12,
-            status = NULL,
-            DTOutput("census_table")
-          )
-        ),
-        
-        fluidRow(
-          box(
-            title = "Workbook Information",
-            width = 12,
-            status = NULL,
-            verbatimTextOutput("workbook_information")
-          )
+          class = "help-text",
+          "Filters are shared between Individual Registry and Population Analyses."
         )
       )
+    ),
+    
+    # MAIN DASHBOARD AREA
+    column(
+      width = 9,
+      
+      uiOutput("mode_tabs")
     )
   )
 )
